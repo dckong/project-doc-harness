@@ -15,8 +15,10 @@ import unicodedata
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Iterator, NamedTuple
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
+
+# -- Layout & Config ---------------------------------------------------------
 
 CONFIG_NAME = "doc-harness.json"
 # File roles and directory roles share one selection and path mapping.
@@ -167,6 +169,18 @@ class Layout:
     def directories(self) -> list[str]:
         return [base for role, base in ARTIFACT_PATHS.items() if role in self.artifacts and role in DIRECTORY_ROLES]
 
+
+def markdown_files(root: Path, layout: Layout | None = None) -> list[Path]:
+    ignored = {".git", "node_modules", "vendor", ".venv", "venv", "__pycache__"}
+    paths = []
+    for path in root.rglob("*.md"):
+        relative = path.relative_to(root)
+        if not any(part in ignored for part in relative.parts) and not (layout and layout.excludes(relative)):
+            paths.append(path)
+    return sorted(paths)
+
+
+# -- Templates & Scaffold ----------------------------------------------------
 
 AGENTS_TEMPLATE = """# Repository Guide
 
@@ -411,70 +425,7 @@ Unknown — link the latest verification record for the task and environment whe
 Unknown — identify applicable decisions, their assumptions and review conditions.
 """
 
-DOC_TYPE_STATUSES = {
-    "project-state": {"active"},
-    "architecture": {"draft", "active", "deprecated"},
-    "product-spec": {"draft", "active", "deprecated"},
-    "operations": {"draft", "active", "deprecated"},
-    "reliability": {"draft", "active", "deprecated"},
-    "security": {"draft", "active", "deprecated"},
-    "decision": {"proposed", "accepted", "implemented", "rejected", "superseded"},
-    "plan": {"active", "blocked", "completed", "cancelled"},
-    "tech-debt": {"active", "deprecated"},
-}
-CURRENT_OWNER_STATUSES = {"active", "blocked", "accepted", "implemented"}
-HISTORICAL_STATUSES = {"completed", "cancelled", "rejected", "superseded", "deprecated"}
-META_FIELDS = ("doc_type", "status", "last_reviewed")
-LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
-_READABLE_LINK_RE = re.compile(r"!?\[([^\]\n]*)\]\((?:\\.|[^()\\\n]|\((?:\\.|[^()\\\n])*\))*\)")
-HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
-PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD)\b")
-
-PROJECT_STATE_MAX_READABLE_CHARS = 1800
-RESUME_SNAPSHOT_MAX_READABLE_CHARS = 1500
-
-PROJECT_STATE_HEADINGS = (
-    "Current phase",
-    "Now",
-    "Next action",
-    "Blocked or awaiting",
-    "Active work",
-    "Environment divergence",
-    "Last verified",
-    "Decisions and review conditions",
-)
-RESUME_LABELS = (
-    "Current state",
-    "Next action",
-    "Blocked by",
-    "Awaiting",
-    "Last verified",
-)
-VERIFICATION_LABELS = ("commit", "environment", "commands", "date")
-COMPLETION_HEADINGS = (
-    "Outcome",
-    "Durable decisions promoted",
-    "Product or architecture updates",
-    "Remaining work transferred",
-    "Rejected alternatives recorded",
-    "Final validation",
-)
-
-
-class Report:
-    def __init__(self) -> None:
-        self.errors: list[str] = []
-        self.warnings: list[str] = []
-        self.info: list[str] = []
-
-    def print(self) -> None:
-        for label, items in (("ERROR", self.errors), ("WARN", self.warnings), ("INFO", self.info)):
-            for item in items:
-                print(f"{label}: {item}")
-        print(
-            f"SUMMARY: {len(self.errors)} error(s), "
-            f"{len(self.warnings)} warning(s), {len(self.info)} info message(s)"
-        )
+LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")  # Controlled template destinations only.
 
 
 def scaffold(root: Path, with_project_state: bool = False, selected: list[str] | None = None) -> int:
@@ -526,7 +477,7 @@ def scaffold(root: Path, with_project_state: bool = False, selected: list[str] |
                     omit = True
                     break
                 mapped = os.path.relpath(layout.path(source_target), path.parent).replace(os.sep, "/")
-                line = line.replace("](" + target + ")", "](" + mapped + ")")
+                line = line.replace("](" + target + ")", "](" + quote(mapped, safe="/") + ")")
             if not omit:
                 lines.append(line)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -537,7 +488,7 @@ def scaffold(root: Path, with_project_state: bool = False, selected: list[str] |
     if "project-state" in layout.artifacts:
         agents = root / "AGENTS.md"
         target = layout.relative("docs/PROJECT_STATE.md")
-        if target not in agents.read_text(encoding="utf-8"):
+        if not _has_local_link(root, agents, layout.path("docs/PROJECT_STATE.md")):
             print(f"ACTION_REQUIRED: add a link from AGENTS.md to {target}; existing Markdown was preserved")
     for path in created:
         print(f"CREATED_OR_UPDATED: {path.relative_to(root)}")
@@ -547,14 +498,24 @@ def scaffold(root: Path, with_project_state: bool = False, selected: list[str] |
     return 0
 
 
+# -- Markdown & Frontmatter Parsing ------------------------------------------
+
+_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)^---(?:\n|$)", re.MULTILINE | re.DOTALL)
+_READABLE_LINK_RE = re.compile(r"!?\[([^\]\n]*)\]\((?:\\.|[^()\\\n]|\((?:\\.|[^()\\\n])*\))*\)")
+
+
+def _split_frontmatter(text: str) -> tuple[str | None, str]:
+    text = text.replace("\r\n", "\n")
+    match = _FRONTMATTER_RE.match(text)
+    return (match[1], text[match.end():]) if match else (None, text)
+
+
 def frontmatter(text: str) -> dict[str, str] | None:
-    if not text.startswith("---\n"):
-        return None
-    end = text.find("\n---\n", 4)
-    if end < 0:
+    header, _ = _split_frontmatter(text)
+    if header is None:
         return None
     values: dict[str, str] = {}
-    for line in text[4:end].splitlines():
+    for line in header.splitlines():
         if ":" in line:
             key, value = line.split(":", 1)
             values[key.strip()] = value.strip()
@@ -562,28 +523,7 @@ def frontmatter(text: str) -> dict[str, str] | None:
 
 
 def body_without_frontmatter(text: str) -> str:
-    if not text.startswith("---\n"):
-        return text
-    end = text.find("\n---\n", 4)
-    return text[end + 5 :] if end >= 0 else text
-
-
-def readable_char_count(text: str) -> int:
-    """Count non-whitespace body characters, excluding headings and inline link targets."""
-    body = body_without_frontmatter(text.replace("\r\n", "\n"))
-    body = re.sub(r"^#{1,6}[^\S\n]+.*$", "", body, flags=re.MULTILINE)
-    body = _READABLE_LINK_RE.sub(r"\1", body)
-    return len(re.sub(r"\s+", "", body))
-
-
-def markdown_files(root: Path, layout: Layout | None = None) -> list[Path]:
-    ignored = {".git", "node_modules", "vendor", ".venv", "venv", "__pycache__"}
-    paths = []
-    for path in root.rglob("*.md"):
-        relative = path.relative_to(root)
-        if not any(part in ignored for part in relative.parts) and not (layout and layout.excludes(relative)):
-            paths.append(path)
-    return sorted(paths)
+    return _split_frontmatter(text)[1]
 
 
 _CONTAINER_RE = re.compile(r"[ \t]*(?:(>)[ \t]?|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)")
@@ -613,7 +553,7 @@ def _container_content(line: str) -> tuple[str, int]:
 
 
 def without_fenced_code(text: str) -> str:
-    """Replace fenced code with blank lines, retaining structural line breaks."""
+    """Mask fenced code with spaces, keeping line breaks and character offsets."""
     result = []
     fence = ""
     quote_depth = 0
@@ -623,15 +563,19 @@ def without_fenced_code(text: str) -> str:
         if fence:
             # A closing fence belongs to the same quote container; a literal
             # quote or list marker within the code cannot introduce a closer.
+            quoted = line
             for _ in range(quote_depth):
-                quote = _QUOTE_RE.match(line)
+                quote = _QUOTE_RE.match(quoted)
                 if not quote:
+                    fence = ""  # The containing quote ended without a closer.
                     break
-                line = line[quote.end():]
+                quoted = quoted[quote.end():]
             else:
-                candidate = _FENCE_RE.fullmatch(line)
-                if candidate and candidate[1].startswith(fence) and not candidate[2].strip():
-                    fence = ""
+                line = quoted
+        if fence:
+            candidate = _FENCE_RE.fullmatch(line)
+            if candidate and candidate[1].startswith(fence) and not candidate[2].strip():
+                fence = ""
         else:
             content, quote_depth = _container_content(line)
             candidate = _FENCE_RE.fullmatch(content)
@@ -643,8 +587,118 @@ def without_fenced_code(text: str) -> str:
                 result.append(raw)  # Backtick info strings cannot contain backticks.
                 continue
             fence = marker
-        result.append(newline)
+        result.append(" " * (len(raw) - len(newline)) + newline)
     return "".join(result)
+
+
+def _atx_heading_name(content: str | None) -> str:
+    return re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", content or "").strip()
+
+
+class _Heading(NamedTuple):
+    start: int
+    end: int
+    level: int
+    name: str
+
+
+def _contract_headings(body: str) -> Iterator[_Heading]:
+    """Find ATX headings at their original positions in the Markdown body."""
+    offset = 0
+    for line in without_fenced_code(body).splitlines(keepends=True):
+        content = line.rstrip("\r\n")
+        match = _ATX_RE.fullmatch(content)
+        if match:
+            yield _Heading(offset, offset + len(content), len(match[1]), _atx_heading_name(match[2]))
+        offset += len(line)
+
+
+def heading_names(text: str) -> list[str]:
+    return [heading.name for heading in _contract_headings(body_without_frontmatter(text))]
+
+
+def _section_slice(body: str, heading: str, *, level: int | None = None) -> str | None:
+    """Slice the unmasked body, retaining the newline after the heading."""
+    name = heading.casefold()
+    selected = None
+    for match in _contract_headings(body):
+        if selected is None:
+            if (level is None or match.level == level) and match.name.casefold() == name:
+                selected = match
+        elif match.level <= selected.level:
+            return body[selected.end:match.start]
+    return body[selected.end:] if selected else None
+
+
+def section_text(text: str, heading: str) -> str | None:
+    section = _section_slice(body_without_frontmatter(text), heading)
+    return section.strip() if section is not None else None
+
+
+def readable_char_count(text: str) -> int:
+    """Count non-whitespace body characters, excluding headings and inline link targets."""
+    body = body_without_frontmatter(text)
+    parts = []
+    pos = 0
+    for heading in _contract_headings(body):
+        parts.append(body[pos:heading.start])
+        pos = heading.end
+    parts.append(body[pos:])
+    visible = _READABLE_LINK_RE.sub(r"\1", "".join(parts))
+    return len(re.sub(r"\s+", "", visible))
+
+
+def _code_span_text(value: str) -> str:
+    value = re.sub(r"\r\n?|\n", " ", value)
+    if value.startswith(" ") and value.endswith(" ") and value.strip(" "):
+        return value[1:-1]
+    return value
+
+
+def _unwrap_inline_code(value: str) -> str:
+    """Unwrap only a whole code span, preserving other Markdown values verbatim."""
+    stripped = value.strip()
+    opening = _BACKTICK_RE.match(stripped)
+    if opening:
+        for run in _BACKTICK_RE.finditer(stripped, opening.end()):
+            if len(run[0]) == len(opening[0]):
+                if run.end() == len(stripped):
+                    return _code_span_text(stripped[opening.end():run.start()])
+                break  # The first same-length run ends the span.
+    return value
+
+
+def _bullet_match(text: str, label: str) -> re.Match[str] | None:
+    return re.search(
+        rf"^([ \t]*-[ \t]*){re.escape(label)}[ \t]*:[ \t]*(.*?)[ \t]*$",
+        text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+
+def bullet_value(text: str, label: str) -> str | None:
+    match = _bullet_match(text, label)
+    return match[2].strip() if match else None
+
+
+def _bullet_block(text: str, label: str) -> str:
+    match = _bullet_match(text, label)
+    if match is None:
+        return ""
+    # Continuations must be indented to the start of the parent bullet's text.
+    indent = len(match[1].expandtabs(4))
+    lines = []
+    for line in text[match.end():].splitlines():
+        prefix = line[:len(line) - len(line.lstrip(" \t"))]
+        if line.strip() and len(prefix.expandtabs(4)) < indent:
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def field_value(text: str, label: str) -> str | None:
+    match = re.search(rf"^[ \t]*-?[ \t]*{re.escape(label)}[ \t]*:[ \t]*(.*?)[ \t]*$", text, re.IGNORECASE | re.MULTILINE)
+    return match[1].strip() if match else None
 
 
 def _inline_destination(text: str, start: int) -> tuple[str, int] | None:
@@ -729,9 +783,7 @@ def _inline_tokens(text: str) -> list[_InlineToken]:
         elif mark[0] == "`":
             close = code_ends.get(start)
             if close is not None:
-                value = text[pos:close.start()].replace("\n", " ")
-                if value.startswith(" ") and value.endswith(" ") and value.strip(" "):
-                    value = value[1:-1]
+                value = _code_span_text(text[pos:close.start()])
                 pos = close.end()
                 tokens.append(_InlineToken(start, pos, "literal", value))
         elif mark[0] == "<":
@@ -757,7 +809,7 @@ def _inline_tokens(text: str) -> list[_InlineToken]:
 
 
 def _markdown_body(text: str) -> str:
-    return without_fenced_code(body_without_frontmatter(text.replace("\r\n", "\n")))
+    return without_fenced_code(body_without_frontmatter(text))
 
 
 def iter_markdown_links(text: str) -> Iterator[str]:
@@ -787,13 +839,28 @@ def resolve_local_link(root: Path, source: Path, target: str) -> tuple[Path, str
         return None
 
 
+def _local_link_targets(root: Path, source: Path, text: str) -> set[tuple[Path, str | None]]:
+    targets = set()
+    for raw_target in iter_markdown_links(text):
+        link = resolve_local_link(root, source, raw_target)
+        if link is not None and link[0].is_relative_to(root):
+            targets.add(link)
+    return targets
+
+
+def _has_local_link(root: Path, source: Path, target: Path) -> bool:
+    text = source.read_text(encoding="utf-8", errors="replace")
+    resolved = target.resolve()
+    return any(path == resolved for path, _ in _local_link_targets(root.resolve(), source, text))
+
+
 def _markdown_headings(body: str) -> Iterator[str]:
     paragraph: list[str] = []
     for raw in body.splitlines():
         line, _ = _container_content(raw)
         atx = _ATX_RE.fullmatch(line)
         if atx:
-            yield re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", atx[2] or "")
+            yield _atx_heading_name(atx[2])
             paragraph.clear()
         elif paragraph and _SETEXT_RE.fullmatch(line):
             yield " ".join(paragraph)
@@ -864,6 +931,71 @@ def _markdown_anchors(text: str) -> set[str]:
         headings.add(slug)
     # Explicit HTML anchors do not participate in heading deduplication.
     return headings | explicit.anchors
+
+
+# -- Document & Contract Checks ----------------------------------------------
+
+DOC_TYPE_STATUSES = {
+    "project-state": {"active"},
+    "architecture": {"draft", "active", "deprecated"},
+    "product-spec": {"draft", "active", "deprecated"},
+    "operations": {"draft", "active", "deprecated"},
+    "reliability": {"draft", "active", "deprecated"},
+    "security": {"draft", "active", "deprecated"},
+    "decision": {"proposed", "accepted", "implemented", "rejected", "superseded"},
+    "plan": {"active", "blocked", "completed", "cancelled"},
+    "tech-debt": {"active", "deprecated"},
+}
+CURRENT_OWNER_STATUSES = {"active", "blocked", "accepted", "implemented"}
+HISTORICAL_STATUSES = {"completed", "cancelled", "rejected", "superseded", "deprecated"}
+META_FIELDS = ("doc_type", "status", "last_reviewed")
+PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD)\b")
+
+PROJECT_STATE_MAX_READABLE_CHARS = 1800
+RESUME_SNAPSHOT_MAX_READABLE_CHARS = 1500
+
+PROJECT_STATE_HEADINGS = (
+    "Current phase",
+    "Now",
+    "Next action",
+    "Blocked or awaiting",
+    "Active work",
+    "Environment divergence",
+    "Last verified",
+    "Decisions and review conditions",
+)
+RESUME_LABELS = (
+    "Current state",
+    "Next action",
+    "Blocked by",
+    "Awaiting",
+    "Last verified",
+)
+VERIFICATION_LABELS = ("commit", "environment", "commands", "date")
+COMPLETION_HEADINGS = (
+    "Outcome",
+    "Durable decisions promoted",
+    "Product or architecture updates",
+    "Remaining work transferred",
+    "Rejected alternatives recorded",
+    "Final validation",
+)
+
+
+class Report:
+    def __init__(self) -> None:
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+        self.info: list[str] = []
+
+    def print(self) -> None:
+        for label, items in (("ERROR", self.errors), ("WARN", self.warnings), ("INFO", self.info)):
+            for item in items:
+                print(f"{label}: {item}")
+        print(
+            f"SUMMARY: {len(self.errors)} error(s), "
+            f"{len(self.warnings)} warning(s), {len(self.info)} info message(s)"
+        )
 
 
 def check_links(root: Path, paths: list[Path], report: Report) -> None:
@@ -1010,6 +1142,17 @@ def check_freshness(root: Path, path: Path, data: dict[str, str], report: Report
         )
 
 
+def _is_placeholder(value: str) -> bool:
+    normalized = value.strip().casefold()
+    return (
+        not normalized
+        or normalized in {"none", "todo", "tbd", "n/a", "unknown", "not applicable"}
+        or "继续开发" in value
+        or "continue development" in normalized
+        or bool(PLACEHOLDER_RE.search(value))
+    )
+
+
 def check_replacement(root: Path, path: Path, data: dict[str, str], report: Report) -> None:
     if data.get("status") not in {"deprecated", "superseded"}:
         return
@@ -1017,7 +1160,7 @@ def check_replacement(root: Path, path: Path, data: dict[str, str], report: Repo
     display = path.relative_to(root)
     if data.get("status") == "deprecated":
         reason = data.get("deprecation_reason", "")
-        if is_placeholder_action(reason):
+        if _is_placeholder(reason):
             report.errors.append(f"{display} is deprecated but has no deprecation_reason")
         if not replacement:
             return
@@ -1072,7 +1215,7 @@ def check_metadata(root: Path, report: Report, stale_days: int, layout: Layout) 
             commit = data.get("verified_commit", "")
             if commit == "Unknown":
                 report.info.append(f"{display} verified_commit is Unknown; no verified revision claimed")
-            elif is_placeholder_action(commit):
+            elif _is_placeholder(commit):
                 report.warnings.append(f"{display} has no verified_commit")
         check_replacement(root, path, data, report)
 
@@ -1081,45 +1224,8 @@ def check_metadata(root: Path, report: Report, stale_days: int, layout: Layout) 
             report.warnings.append(f"{display} is current but contains {placeholders} TODO/TBD placeholder(s)")
 
 
-def heading_names(text: str) -> list[str]:
-    return [match.group(2).strip().rstrip("#").strip() for match in HEADING_RE.finditer(text)]
-
-
-def section_text(text: str, heading: str) -> str | None:
-    matches = list(HEADING_RE.finditer(text))
-    for index, match in enumerate(matches):
-        if match.group(2).strip().rstrip("#").strip().casefold() != heading.casefold():
-            continue
-        level = len(match.group(1))
-        start = match.end()
-        end = len(text)
-        for following in matches[index + 1 :]:
-            if len(following.group(1)) <= level:
-                end = following.start()
-                break
-        return text[start:end].strip()
-    return None
-
-
-def bullet_value(text: str, label: str) -> str | None:
-    match = re.search(rf"^[ \t]*-[ \t]*{re.escape(label)}[ \t]*:[ \t]*(.*?)[ \t]*$", text, re.IGNORECASE | re.MULTILINE)
-    return match.group(1).strip() if match else None
-
-
-def field_value(text: str, label: str) -> str | None:
-    match = re.search(rf"^[ \t]*-?[ \t]*{re.escape(label)}[ \t]*:[ \t]*(.*?)[ \t]*$", text, re.IGNORECASE | re.MULTILINE)
-    return match.group(1).strip() if match else None
-
-
 def is_placeholder_action(value: str) -> bool:
-    normalized = value.strip().casefold()
-    return (
-        not normalized
-        or normalized in {"none", "todo", "tbd", "n/a", "unknown", "not applicable"}
-        or "继续开发" in value
-        or "continue development" in normalized
-        or bool(PLACEHOLDER_RE.search(value))
-    )
+    return _is_placeholder(_unwrap_inline_code(value))
 
 
 def plan_files(root: Path, area: str, layout: Layout) -> list[Path]:
@@ -1136,7 +1242,7 @@ def plan_files(root: Path, area: str, layout: Layout) -> list[Path]:
 def check_resume_snapshot(root: Path, path: Path, report: Report) -> None:
     text = path.read_text(encoding="utf-8", errors="replace")
     display = path.relative_to(root)
-    snapshot = section_text(text, "Resume snapshot")
+    snapshot = _section_slice(body_without_frontmatter(text), "Resume snapshot")
     if snapshot is None:
         report.errors.append(f"{display} is active work but has no Resume snapshot")
         return
@@ -1147,25 +1253,29 @@ def check_resume_snapshot(root: Path, path: Path, report: Report) -> None:
             f"(limit {RESUME_SNAPSHOT_MAX_READABLE_CHARS}). Demote prior rounds to dated "
             "Progress/Discoveries/Validation entries and keep only current state and latest verification in Resume snapshot."
         )
+    fields = without_fenced_code(snapshot)
     for label in RESUME_LABELS:
-        if bullet_value(snapshot, label) is None:
+        if bullet_value(fields, label) is None:
             report.errors.append(f"{display} Resume snapshot is missing label: {label}")
-    next_action = bullet_value(snapshot, "Next action")
+    next_action = bullet_value(fields, "Next action")
     if next_action is not None and is_placeholder_action(next_action):
         report.errors.append(f"{display} Resume snapshot has a missing or placeholder Next action")
     data = frontmatter(text) or {}
     if data.get("status") == "blocked":
-        resume = bullet_value(snapshot, "Resume when") or ""
-        blockers = [bullet_value(snapshot, label) or "" for label in ("Blocked by", "Awaiting")]
+        resume = bullet_value(fields, "Resume when") or ""
+        blockers = [bullet_value(fields, label) or "" for label in ("Blocked by", "Awaiting")]
         if is_placeholder_action(resume):
             report.errors.append(f"{display} blocked plan needs a Resume when condition")
         if all(is_placeholder_action(value) for value in blockers):
             report.errors.append(f"{display} blocked plan needs a blocker or waiting object")
+    verification = _bullet_block(fields, "Last verified")
     for label in VERIFICATION_LABELS:
-        value = field_value(snapshot, label)
+        value = field_value(verification, label)
         if value is None:
             report.errors.append(f"{display} Resume snapshot Last verified is missing: {label}")
-        elif value in ("", "TBD", "TODO"):
+            continue
+        value = _unwrap_inline_code(value).strip()
+        if value in ("", "TBD", "TODO"):
             report.warnings.append(f"{display} Resume snapshot Last verified has no value for: {label}")
         elif value == "Unknown":
             report.info.append(f"{display} Resume snapshot {label} is Unknown; evidence is incomplete")
@@ -1174,7 +1284,7 @@ def check_resume_snapshot(root: Path, path: Path, report: Report) -> None:
 def check_completion_notes(root: Path, path: Path, report: Report) -> None:
     text = path.read_text(encoding="utf-8", errors="replace")
     display = path.relative_to(root)
-    completion = section_text(text, "Completion notes")
+    completion = _section_slice(body_without_frontmatter(text), "Completion notes")
     if completion is None:
         report.errors.append(f"{display} is completed or cancelled but has no Completion notes")
         return
@@ -1209,25 +1319,7 @@ def check_plan_contracts(root: Path, report: Report, layout: Layout) -> list[Pat
 
 
 def _active_work_section(text: str) -> str:
-    text = without_fenced_code(body_without_frontmatter(text))
-    start = None
-    for match in re.finditer(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)", text, re.MULTILINE):
-        level = len(match.group(1))
-        if start is not None and level <= 2:
-            return text[start:match.start()]
-        name = re.sub(r"[ \t]+#+[ \t]*$", "", match.group(2) or "").strip()
-        if level == 2 and name.casefold() == "active work":
-            start = match.end()
-    return text[start:] if start is not None else ""
-
-
-def _local_link_targets(root: Path, source: Path, text: str) -> set[tuple[Path, str | None]]:
-    targets = set()
-    for raw_target in iter_markdown_links(text):
-        link = resolve_local_link(root, source, raw_target)
-        if link is not None and link[0].is_relative_to(root):
-            targets.add(link)
-    return targets
+    return _section_slice(body_without_frontmatter(text), "Active work", level=2) or ""
 
 
 def _check_active_plan_reachability(
@@ -1265,9 +1357,7 @@ def check_project_state(root: Path, active_plans: list[Path], report: Report, la
         return
 
     agents = root / "AGENTS.md"
-    if agents.is_file() and display not in agents.read_text(
-        encoding="utf-8", errors="replace"
-    ):
+    if agents.is_file() and not _has_local_link(root, agents, path):
         report.errors.append(f"AGENTS.md does not link {display}")
 
     text = path.read_text(encoding="utf-8", errors="replace")
@@ -1299,9 +1389,10 @@ def check_project_state(root: Path, active_plans: list[Path], report: Report, la
     if work_status == "idle":
         if active_plans:
             report.errors.append(f"{display} cannot be idle while active or blocked plans exist")
-        if (next_action or "").strip().casefold() != "none":
+        if _unwrap_inline_code(next_action or "").strip().casefold() != "none":
             report.errors.append(f"{display} idle state must record Next action: None")
-        if (section_text(text, "Active work") or "").strip().casefold() != "none":
+        active_work = section_text(text, "Active work") or ""
+        if _unwrap_inline_code(active_work).strip().casefold() != "none":
             report.errors.append(f"{display} idle state must record Active work: None")
     elif next_action is not None and is_placeholder_action(next_action):
         report.errors.append(f"{display} has a missing or placeholder Next action")
@@ -1399,6 +1490,8 @@ def audit(root: Path, strict: bool, stale_days: int) -> int:
         return 1
     return 0
 
+
+# -- CLI Entrypoint ----------------------------------------------------------
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(

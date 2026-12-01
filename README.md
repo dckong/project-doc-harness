@@ -1,64 +1,27 @@
-本文档由 GPT-6 Astra 生成
-
 # Project Doc Harness
 
-**让 AI 编程助手换一个会话，也能从仓库文档接着工作。**
+本项目参考 OpenAI 的 [Harness Engineering](https://openai.com/zh-Hans-CN/index/harness-engineering/) 和 DeepSeek 的 [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)，实现了一套用于整理和维护仓库文档的 Agent Skill，附带单文件、零依赖的 Python 初始化与检查脚本（`scripts/doc_harness.py`）。
 
-Project Doc Harness 是一个用于整理和维护项目文档的 Agent Skill，附带零第三方依赖的 Python 初始化与检查脚本。它帮助你建立简短的 `AGENTS.md` 入口、清晰的权威来源、可恢复的执行计划，以及有证据支撑的项目状态。
+## 功能
 
-*An agent skill for discoverable, resumable, and maintainable project documentation.*
+- 建立简短的 `AGENTS.md` 入口和任务路由，按需链接架构、产品规格和设计决策。
+- 使用 `docs/PROJECT_STATE.md` 和执行计划顶部的 `Resume snapshot` 记录当前阶段、下一动作、阻塞与最近验证，用于跨会话恢复上下文。
+- 区分提案、现行规则、运行观测与历史记录，易变事实在单一来源维护。
+- 通过 `doc_harness.py` 检查工件结构、本地链接与锚点、元数据、新鲜度、快照篇幅及计划关闭记录。
 
-## 使用方法
+## 安装
 
-安装后，在项目中对 agent 说一句就行：
+依赖 Git 与 Python 3.9+（脚本仅使用标准库，无需安装第三方包）。
 
-```text
-使用 $project-doc-harness 管理项目文档
-```
+将本仓库克隆到对应工具的 skill 目录（`SKILL.md` 直接位于 `project-doc-harness/` 下）：
 
-或：
-
-```text
-使用 $project-doc-harness 更新项目文档
-```
-
-日常管理或整理项目文档时，agent 通常会根据任务自动调用这个 skill，无需每次手动指定。具体采用哪些文档、如何整理、何时运行检查，都由 agent 结合项目情况处理。
-
-## 它解决什么问题
-
-当开发跨越多个 AI 会话时，项目上下文很容易散落在聊天、旧计划和重复的说明中。新会话不知道做到哪里，旧决策被反复讨论，文档也逐渐偏离实现。
-
-这个 skill 将工作所需的上下文沉淀到仓库：
-
-- **找得到**：从短小的 `AGENTS.md` 出发，按任务找到架构、产品规格和其他权威来源。
-- **接得上**：用项目状态和计划顶部的 `Resume snapshot` 记录进度、下一动作、阻塞与验证。
-- **分得清**：区分提案、生效规则、目标行为、当前实现、实际部署和历史证据。
-- **维护得动**：按需采用文档结构，将易变事实集中维护，用机械检查发现结构和契约问题。
-
-## 适用场景
-
-| 模式 | 适用场景 | 主要工作 |
+| 工具 | 用户级目录 | 仓库级目录 |
 | --- | --- | --- |
-| Scaffold | 新项目需要文档入口 | 创建最小骨架，按需增加专题文档 |
-| Migrate | 旧项目文档散乱或重复 | 盘点来源、建立迁移映射、整理导航和正文 |
-| Audit | 想知道文档缺口在哪里 | 检查结构、链接、元数据、生命周期和恢复信息 |
-| Garden | 项目持续开发，文档需要跟进 | 日常核查受变更影响的文档，定期整理计划结论、历史与技术债 |
+| Codex | `~/.agents/skills/project-doc-harness`（或 `~/.codex/skills/project-doc-harness`） | `.agents/skills/project-doc-harness` |
+| Antigravity | `~/.gemini/config/skills/project-doc-harness` | `.agents/skills/project-doc-harness` |
+| Gemini CLI | `~/.gemini/skills/project-doc-harness` | `.agents/skills/project-doc-harness` |
 
-agent 会根据项目情况选择合适的模式，具体流程见 [SKILL.md](SKILL.md)。
-
-## 安装到 Codex
-
-需要 Git；运行配套脚本需要 **Python 3.9+**，无需 `pip install`。
-
-安装为用户级 skill（以下命令适用于 macOS / Linux 的 shell）：
-
-```bash
-mkdir -p ~/.agents/skills
-git clone https://github.com/dckong/project-doc-harness.git \
-  ~/.agents/skills/project-doc-harness
-```
-
-也可以在目标项目根目录中安装，仅供该项目使用：
+仓库级安装示例（Codex、Antigravity、Gemini CLI 通用）：
 
 ```bash
 mkdir -p .agents/skills
@@ -66,40 +29,61 @@ git clone https://github.com/dckong/project-doc-harness.git \
   .agents/skills/project-doc-harness
 ```
 
-选择一种安装方式即可。Codex 会自动发现这些目录中的 skill；如果没有出现，重启 Codex。目录和发现规则见 [Codex 官方 Skills 文档](https://learn.chatgpt.com/docs/build-skills)。
+用户级安装将目标路径替换为上表对应目录。安装后未生效时，Codex 需重启，Gemini CLI 可运行 `/skills list` 确认。发现规则见 [Codex](https://learn.chatgpt.com/docs/build-skills)、[Antigravity](https://antigravity.google/docs/skills/) 和 [Gemini CLI](https://geminicli.com/docs/cli/skills/) 文档。
 
-如果只想使用命令行检查器，也可以将仓库克隆到任意目录，直接运行脚本。
+仅使用命令行检查器时，克隆到任意目录运行脚本即可。
+
+## 使用
+
+在目标项目中直接向 agent 提出文档整理或更新请求：
+
+```text
+整理一下项目文档
+```
+
+```text
+更新项目文档，并检查入口和链接
+```
+
+也支持在对应工具中显式指定 skill：
+
+- **Codex**：`使用 $project-doc-harness 整理这个仓库的文档`
+- **Antigravity**：`/project-doc-harness 整理这个仓库的文档`
+
+工作模式由 agent 根据仓库现状选择（流程见 [SKILL.md](SKILL.md)）：
+
+- **Scaffold**：为新项目创建最小文档骨架。
+- **Migrate**：盘点并整理已有散乱或重复的文档。
+- **Audit**：只读检查结构、链接、元数据、生命周期与可恢复性。
+- **Garden**：日常改动后做受影响范围的增量核查；定期整理时提炼计划结论、归档历史并登记技术债。
 
 <details>
-<summary>可选：手动运行脚本与自定义文档路径</summary>
+<summary>命令行脚本与自定义路径</summary>
 
 ### 直接使用脚本
 
-需要手动运行或接入 CI 时，可以使用以下命令。日常使用交给 agent 即可。
-
-以下命令在本 skill 仓库的根目录执行。将 `/path/to/your-project` 替换为需要整理的项目路径。
+以下命令在 skill 仓库根目录执行，将 `/path/to/your-project` 替换为目标仓库路径。团队或 CI 接入时，可将 `scripts/doc_harness.py` 复制到目标仓库的 `scripts/` 目录固定版本使用。
 
 ```bash
 # 最小初始化：空项目默认只创建 AGENTS.md
 python3 scripts/doc_harness.py init --root /path/to/your-project
 
-# 按需增加架构、设计文档和跨会话项目状态
+# 按需启用架构、设计文档和项目状态
 python3 scripts/doc_harness.py init --root /path/to/your-project \
   --with architecture --with design-docs --with-project-state
 
-# 审计；strict 模式会把警告也视为失败
+# 审计；--strict 将警告计为失败
 python3 scripts/doc_harness.py check --root /path/to/your-project
 python3 scripts/doc_harness.py check --root /path/to/your-project \
   --strict --stale-days 90
 ```
 
-`init` 保留已有 Markdown，只创建缺失内容；显式选择的工件会保存到目标项目的 `doc-harness.json`。模板中的 TODO / TBD 需要根据真实项目补齐，初始化后可能尚不能通过严格检查。
+- `init` 仅创建缺失的 Markdown，保留已有文件；显式指定的 `--with` 角色会写入目标仓库的 `doc-harness.json`。模板含 `TODO` / `TBD`，补齐后方可通过 `--strict`。
+- `check` 退出码：`0` 通过，`1` 存在错误或严格模式警告，`2` 根目录或配置无效。
 
-`check` 退出码：`0` 表示机械检查通过，`1` 表示存在错误或严格模式下的警告，`2` 表示目标根目录或工件配置无效。
+### 映射已有文档路径
 
-### 使用已有文档路径
-
-在目标项目根目录创建 `doc-harness.json`，将采用的工件映射到现有位置：
+在目标仓库根目录创建 `doc-harness.json`，将工件映射到已有路径：
 
 ```json
 {
@@ -112,42 +96,37 @@ python3 scripts/doc_harness.py check --root /path/to/your-project \
 }
 ```
 
-然后运行 `init` 或 `check`。二者使用同一份配置；声明但缺失的工件会被报告。没有配置时，只识别已存在的默认路径。存在活跃计划时，仍需要项目状态入口。
+`init` 与 `check` 共用该配置，声明但缺失的工件会报错；无配置时仅识别已存在的默认路径。
 
-所有支持的工件角色、文档元数据和生命周期规则见 [文档契约](references/doc-contracts.md)；跨会话交接、等待/空闲状态和计划关闭规则见 [恢复契约](references/resumability.md)。
+详细契约：
 
-项目已有 skills 时，入口、权威归属与结果落点的整理方式见 [已有项目 skills 的文档管理](references/project-skills.md)。
-
-### 检查器的边界
-
-检查器覆盖所选工件的存在性、入口长度、受支持的本地内联链接及 Markdown 锚点、简单元数据、日期、状态，以及恢复快照和计划关闭的必要字段。锚点支持 GitHub 风格的标题 ID 和显式 HTML 锚点。
-
-外链、引用式链接、自定义锚点和完整 YAML 需另行检查。frontmatter 仅支持每行 `key: value` 的简单未加引号标量。证据真实性及内容是否符合代码和实际部署，仍需结合内容审阅和项目验证来确认。具体规则见[文档契约](references/doc-contracts.md#机械检查与内容审阅)。
+- 工件角色、元数据、新鲜度与[检查器边界](references/doc-contracts.md#机械检查与内容审阅)：[doc-contracts.md](references/doc-contracts.md)
+- 项目状态胶囊、恢复快照与计划关闭事务：[resumability.md](references/resumability.md)
+- 仓库已有其他 project skills 时的文档归属：[project-skills.md](references/project-skills.md)
 
 </details>
 
-## 仓库结构
+## 目录结构
 
 ```text
 project-doc-harness/
-├── SKILL.md                       # AI 助手的工作流程与决策准则
-├── README.md                      # 安装与使用指南
-├── LICENSE                        # MIT 许可证
-├── agents/openai.yaml             # Codex 展示信息与默认提示
+├── SKILL.md                   # agent 工作流与维护边界
+├── README.md                  # 安装与使用说明
+├── LICENSE                    # MIT 许可证
+├── agents/openai.yaml         # Codex 展示信息与默认提示
 ├── references/
-│   ├── doc-contracts.md           # 文档结构、元数据与生命周期契约
-│   ├── project-skills.md           # 已有项目 skills 的文档管理
-│   └── resumability.md            # 跨会话恢复与计划关闭契约
-├── scripts/doc_harness.py         # 初始化与机械检查工具
-└── tests/test_doc_harness.py       # 标准库 unittest 测试
+│   ├── doc-contracts.md       # 工件、元数据、新鲜度与检查边界契约
+│   ├── resumability.md        # 跨会话状态、恢复快照与计划关闭契约
+│   └── project-skills.md      # 已有项目 skills 的文档整理规范
+├── scripts/doc_harness.py     # 单文件初始化与检查脚本
+└── tests/                     # 标准库 unittest 测试
+    ├── support.py
+    ├── test_cli.py
+    ├── test_layout.py
+    ├── test_markdown.py
+    ├── test_metadata.py
+    └── test_recovery.py
 ```
-
-## 来源与致谢
-
-本 skill 基于以下文章和开源项目整理而成：
-
-- OpenAI 的 [Harness Engineering 文章](https://openai.com/zh-Hans-CN/index/harness-engineering/)
-- DeepSeek 的 [deepseek-harness 项目](https://github.com/deepseek-ai/deepseek-harness)
 
 ## 许可证
 

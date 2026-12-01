@@ -63,7 +63,7 @@
 - `exclude` 可列出需跳过扫描的仓库相对文件或目录。不能使用空字符串、`.`、`..`、以 `/` 或 `\` 开头的路径、Windows 盘符路径，或通过符号链接指向仓库外。排除项不能与 `AGENTS.md`、`doc-harness.json` 或任何已声明的工件路径重合、包含对方或被对方包含。
 - 排除项按路径段匹配，例如 `archive/a` 排除 `archive/a/notes.md`，不排除 `archive/ab/notes.md`。被排除的 Markdown 不作为出链或 TODO/TBD 计数的来源；其他文档仍可以链接到它们，检查器照常验证链接目标和适用的锚点。
 
-首次采用默认路径时，可以运行 `init --root <repo> --with architecture --with design-docs`；`--with` 可重复使用，选择会写入配置，后续 `check` 无需重复参数。自定义路径时先写配置，再运行 `init`；生成的导航链接会按目标位置调整。已有正文和其中的链接仍需按迁移映射核对。
+首次采用默认路径时，可以运行 `init --root <repo> --with architecture --with design-docs`。`--with` 可重复使用，选择会写入配置，后续 `check` 无需重复参数。自定义路径时先写配置，再运行 `init`。新生成的导航链接按目标位置调整，并对路径中的空格、`#`、`?` 等字符做百分号编码。已有正文和其中的链接仍需按迁移映射核对。
 
 没有配置时，脚本按已存在的默认路径识别可选工件；空仓库默认只初始化 `AGENTS.md`。一旦存在 `doc-harness.json`，清单即为准，`"artifacts": {}` 表示未选用可选工件，不继承无配置时对默认路径的自动识别。无配置的兼容模式无法发现整个可选工件被删除，或自动识别非默认路径，因此正式接入 CI、采用自定义路径或需要检查缺失工件时应提交配置。
 
@@ -132,7 +132,7 @@ last_reviewed: YYYY-MM-DD
 - `review_trigger`: 触发复审的代码目录、事件或版本，由变更或内容审阅判断是否触发。脚本不自动判定。
 - `updated_at`: 计划或项目状态最近一次实质工作状态变化的日期，包括更新阻塞或下一动作。
 - `observation_max_age_days`: 正整数，设置 `observed_at` 的有效期；未设置时使用 `--stale-days`。
-- `work_status`: 项目状态的工作状态，`active`、`waiting` 或 `idle`；独立于文档生命周期 `status: active`。旧文档省略时按工作活跃处理。
+- `work_status`: 项目当前能否推进工作，独立于文档生命周期。取值、默认行为和各状态的必填内容见[项目状态胶囊契约](resumability.md#项目状态胶囊)。
 
 日期和验证证据按实际情况填写。`verified_commit` 指向最近实际核验的代码或工作树，不要求它包含随后提交的纯文档修改。
 
@@ -196,7 +196,7 @@ last_reviewed: YYYY-MM-DD
 ## Before finishing
 ```
 
-任务路由应写成条件导航，例如：修改 API 前读取架构和 API 设计文档；修改结算行为前读取对应产品规格。存在项目状态工件时必须从根入口链接其实际路径。避免塞入所有专题规则。
+任务路由按条件导航，例如修改 API 前读取架构和 API 设计文档，修改结算行为前读取对应产品规格。存在项目状态工件时，根入口必须包含指向实际路径的 Markdown 内联链接。避免塞入所有专题规则。
 
 ### `ARCHITECTURE.md`
 
@@ -217,27 +217,7 @@ last_reviewed: YYYY-MM-DD
 
 ### `docs/PROJECT_STATE.md`
 
-使用 `doc_type: project-state`、`status: active`、`work_status` 和 `verified_commit`。正文包含：
-
-```markdown
-# Project State
-## Current phase
-## Now
-## Next action
-## Blocked or awaiting
-## Active work
-## Environment divergence
-## Last verified
-## Decisions and review conditions
-```
-
-`Decisions and review conditions` 链接既有决策，摘要其适用前提和重审触发条件；旧标题 `Do not reopen` 仍可被检查器识别，维护时逐步采用新标题。
-
-项目状态是当前快照，原位替换，禁止按轮次追加日志。确认已将旧验证计数、发布日志和排障步骤存入所属计划、运维文档或[轻量证据记录](#记录分层)后，再用影响当前项目判断的摘要和来源链接替换旧段落。多个环境的 `Environment divergence` 宜用简表。篇幅须同时满足 ≤ 100 行且正文可读字符 ≤ 1800；可读字符不含 frontmatter、Markdown 标题、链接 URL 与空白，链接显示文字计入。
-
-有活跃计划时，`Next action` 指向当前优先计划的快照，`Last verified` 链接影响项目判断的验证记录，不逐项复制任务字段。无计划时可在此直接维护下一动作和验证。等待或空闲时增加 `Resume when` 章节。详细模板、触发条件和冷启动验收见 [resumability.md](resumability.md)。
-
-`## Active work` 必须用实际 Markdown 链接覆盖映射后 `active/` 直属的 `active` 和 `blocked` 计划。可以直接链接计划（可带 `#resume-snapshot` 等锚点），也可以用不带片段的链接指向映射后的 `active/index.md`，再由索引用实际链接指向各计划。每段相对链接以所在文档的目录为基准，文件名或链接显示文字本身不算入口。多计划项目宜将完整清单放在索引，让项目状态维持在 100 行和 1800 可读字符以内。
+使用 `doc_type: project-state` 和 `status: active`。正文模板、`work_status` 要求、活跃计划入口、篇幅及更新规则由[项目状态胶囊契约](resumability.md#项目状态胶囊)定义。
 
 ### 设计决策
 
@@ -276,21 +256,11 @@ last_reviewed: YYYY-MM-DD
 
 ### 执行计划
 
-使用 `doc_type: plan`。活跃计划在长正文之前提供恢复快照：
+使用 `doc_type: plan`。下面是计划正文的组织示例，`Resume snapshot` 和 `Completion notes` 的内部结构与要求分别见[执行计划恢复快照](resumability.md#执行计划恢复快照)和[计划关闭事务](resumability.md#计划关闭事务)。
 
 ```markdown
 # Outcome
 ## Resume snapshot
-- Current state:
-- Next action:
-- Blocked by:
-- Awaiting:
-- Resume when: blocked 计划必填；active 计划可省略
-- Last verified:
-  - commit:
-  - environment:
-  - commands:
-  - date:
 ## Context
 ## Scope and non-goals
 ## Milestones
@@ -300,23 +270,6 @@ last_reviewed: YYYY-MM-DD
 ## Validation
 ## Completion notes
 ```
-
-`Resume snapshot` 是原位替换的当前快照，禁止按轮次追加日志，正文可读字符 ≤ 1500。先将上一轮的进展、发现和验证按日期分别移入计划内的 `## Progress`、`## Discoveries`、`## Validation`，再替换快照，只留模板中的当前状态字段和最近一次验证，不增加多轮验证字段或叠加带日期的修复条目。
-
-项目状态的 `Active work` 直接或通过 `active/index.md` 链接计划，优先计划的快照可从 `Next action` 直达。`blocked` 计划在 `Resume when` 写明解除阻塞的条件，在 `Next action` 写恢复后的动作。尚未核实的事实填 `Unknown` 并注明核验位置。
-
-完成或取消计划时，`Completion notes` 必须包含：
-
-```markdown
-### Outcome
-### Durable decisions promoted
-### Product or architecture updates
-### Remaining work transferred
-### Rejected alternatives recorded
-### Final validation
-```
-
-每节提供链接、证据或明确的 `None`。持久结论、未完成工作和否决理由拥有新位置后，才更新项目状态并把计划移动到 `completed/`。详细关闭顺序见 [resumability.md](resumability.md)。
 
 ### 技术债务 tracker
 
@@ -376,8 +329,9 @@ CI 应验证生成物未过期；若暂时不能验证，在 `QUALITY_SCORE.md` 
 | 机械检查实际覆盖 | 仍需内容审阅或项目工具验证 |
 | --- | --- |
 | 已选工件的路径、入口长度、必要章节或字段存在 | 目录是否适用、入口是否足以恢复工作、内容是否有意义 |
-| `PROJECT_STATE.md` ≤ 100 行且正文可读字符 ≤ 1800，活跃计划 `Resume snapshot` 正文可读字符 ≤ 1500，超限告警 | 快照是否原位替换，只留下当前摘要，历史是否已下沉到适当位置 |
+| `PROJECT_STATE.md` 与活跃计划 `Resume snapshot` 的[恢复契约](resumability.md)篇幅上限，超限告警 | 快照是否原位替换，只留下当前摘要，历史是否已下沉到适当位置 |
 | 支持的 Markdown 内联本地文件链接的目标是否存在，`.md` 的片段是否匹配 GitHub 风格标题 ID 或显式 HTML 锚点 | 引用式链接、外链、自定义锚点方言、链接所指内容是否权威 |
+| 根 `AGENTS.md` 是否有实际解析到项目状态文件的本地 Markdown 内联链接 | 入口链接是否醒目、说明是否足够 |
 | 活跃与受阻计划能否从 `Active work` 直接或经 `active/index.md` 的实际链接到达 | 是否突出项目优先级，任务入口是否足以恢复工作 |
 | 常规索引是否提及或链接同目录 Markdown 文件 | 其他索引位置的有效导航，选填的索引状态是否和正文一致 |
 | 简单平面 frontmatter 的字段、状态、路径、ISO 日期格式和非未来日期 | 完整 YAML 语法、真实责任归属、复审是否发生、观测是否可信 |
@@ -386,9 +340,13 @@ CI 应验证生成物未过期；若暂时不能验证，在 `QUALITY_SCORE.md` 
 | `observation_max_age_days` 校验正整数。非历史文档的 `observed_at` 按该值独立检查年龄，默认 `--stale-days` | 运行事实是否仍成立、小时级有效期、目标/实现/部署是否一致 |
 | 显式等待和空闲条件字段是否存在并符合契约 | 解除等待或重启工作的条件是否具体、可判断 |
 
-内置 frontmatter 解析器读取每行 `key: value` 形式的简单未加引号标量。使用更丰富 YAML 或不同 Markdown 语法时，采用相应解析器。`--strict` 将警告计为失败。`Unknown` 标记的事实留待取得证据后更新。
+内置 frontmatter 解析器读取每行 `key: value` 形式的简单未加引号标量，支持 LF、CRLF 及末尾分隔线后没有换行的文件。使用更丰富的 YAML 或不同的 Markdown 语法时，采用相应解析器。`--strict` 将警告计为失败。
+
+结构检查从正文识别 ATX 标题，跳过围栏代码里的示例标题。代码围栏本身仍是所属章节的正文，因此只含命令或输出代码块的 `Final validation` 不算空。`Resume snapshot` 字段扫描也跳过围栏，验证子字段必须在 `Last verified` 条目内。检查 Markdown 恢复字段中的哨兵值时，只有整个值是单个合法行内代码跨度才会去掉反引号。含命令的普通句子不变，frontmatter 不做这项处理。`Unknown` 标记的事实留待取得证据后更新。
 
 内联链接检查跳过反引号或波浪号围栏代码块（包括列表或引用中的围栏），也跳过行内代码里的链接示例。显示文字含行内代码的真实链接仍会检查。相对路径以链接所在文件的目录为基准，单个 `/` 开头的本地路径从仓库根目录解析，不从机器的文件系统根目录解析。为兼容不同渲染器，仓库文档优先使用相对链接。路径、查询参数和片段先分开，再对路径和片段各做一次百分号解码，因此 `a%23b.md` 指向名为 `a#b.md` 的文件。
+
+根 `AGENTS.md` 的项目状态链接按解析后的文件路径匹配，指向自定义映射路径或带片段的链接都可满足入口检查。片段是否存在由一般锚点检查判断。仅提及文件名、仅在链接显示文字中写文件名，或在代码中展示链接都不算入口。
 
 检查器对 `.md` 目标的非空片段（含同页 `#片段`）识别 ATX 和 Setext 标题，按可见文字生成 GitHub 风格的标题 ID，保留中文等 Unicode 文字并处理重复 ID。也接受显式 `<a id="…">` 和 `<a name="…">`，不将围栏代码中的示例当作锚点。目标缺失报错，目标存在但锚点缺失告警。非 Markdown 目标的片段（如 `foo.py#L10-L20`）不按标题校验，自定义锚点方言（如 `{#custom}`）不在内置支持范围内，应交由项目工具核对。
 

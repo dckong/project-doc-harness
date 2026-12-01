@@ -26,19 +26,7 @@
 
 ## 信息半衰期
 
-按变化速度选择记录和验证方式：
-
-| 类型 | 典型内容 | 维护规则 |
-| --- | --- | --- |
-| 稳定事实 | 使命、架构职责、已实施决策、技术债务台账 | `active` 的架构、产品规格、安全、可靠性、运行和技术债务文档、`implemented` 的决策，以及 `work_status: idle` 的项目状态不因日期久远告警。仍校验 ISO 日期格式和日期不得在未来。`review_trigger` 由变更或内容审阅判断，脚本不自动判定 |
-| 活跃或待处理工作 | 当前阶段、计划、下一动作、阻塞、待实施决策 | `active` 或 `blocked` 的计划、处于 `status: active` 且 `work_status` 为 `active`、`waiting` 或省略该字段的项目状态、`proposed` 或 `accepted` 的决策，以及所有 `draft` 文档用 `--stale-days` 检查。任务有实质变化时更新计划，影响项目判断时才同步项目摘要 |
-| 易变运行事实 | 部署版本、服务地址、外部依赖、运行配置 | 记录 `observed_at`、环境、验证方法和证据。非历史文档出现 `observed_at` 或 `observation_max_age_days` 时，独立检查观测年龄是否超过 `observation_max_age_days`，未设置上限时用 `--stale-days`。稳定文档和空闲项目也检查 |
-
-`updated_at` 记录最近一次实质工作状态变化，更新阻塞或下一动作也算。`last_reviewed` 记录最近一次确认内容仍符合实际的日期，即使正文未改也可在核验后更新。计划和项目状态的停滞检查优先用 `updated_at`，仅在省略该字段时回退到 `last_reviewed`。有 `updated_at` 时仍校验 `last_reviewed` 的格式并检查是否在未来。两者不必同步，均不能刷新 `observed_at`。
-
-历史记录保留原日期，不因日期久远告警。详见[新鲜度契约](doc-contracts.md#新鲜度契约)。
-
-环境有差异时，在项目状态中链接相应运行记录。各类事实的依据见[信息状态](doc-contracts.md#信息状态)。
+稳定事实按变化触发复审，活跃状态在工作实质变化时更新，易变运行事实按实际观测记录有效期。历史证据保留原日期。各层适用范围、日期字段和检查阈值由[新鲜度契约](doc-contracts.md#新鲜度契约)定义。环境有差异时，在项目状态中链接相应运行记录。
 
 ## 替换更新并下沉历史
 
@@ -95,9 +83,9 @@ verified_commit: git-commit-or-working-tree-marker
 链接仍适用的 accepted/implemented/rejected 决策，简述适用前提及哪些新证据、约束或目标变化会触发重审；已确认没有则写 `None`，尚未梳理则写 `Unknown`。
 ```
 
-项目状态须同时满足 ≤ 100 行且正文可读字符 ≤ 1800。可读字符不含 frontmatter、Markdown 标题、链接 URL 与空白，链接显示文字计入。项目状态负责项目阶段、工作优先级、跨任务阻塞和任务入口；计划快照负责本任务的下一动作、阻塞与最近验证。没有计划的简单项目可以直接在项目状态中维护这些任务字段。
+项目状态须同时满足 ≤ 100 行且正文可读字符 ≤ 1800。可读字符不含 frontmatter、围栏外的 ATX 标题（`#` 开头）、内联链接 URL 和空白。链接显示文字与围栏代码块中的命令或输出仍计入。项目状态负责项目阶段、工作优先级、跨任务阻塞和任务入口。计划快照负责本任务的下一动作、阻塞与最近验证。没有计划的简单项目可以直接在项目状态中维护这些任务字段。
 
-`## Active work` 要能到达映射后 `active/` 直属的每个活跃或受阻计划。计划少时直接写 Markdown 链接，如 `[当前计划](exec-plans/active/task.md#resume-snapshot)`，计划链接也可不带锚点。计划多时用不带片段的 `[活跃计划](exec-plans/active/index.md)` 指向映射后的索引，并在索引中用实际链接（如 `[当前计划](task.md)`）列出各计划。这样项目状态可以只摘要优先级、保持在 100 行和 1800 可读字符以内，完整清单由索引维护。每段相对路径以所在文档的目录为基准，纯文本文件名或只在显示文字里出现的文件名不算链接。缺少可达入口时，检查器会告警并指出断点在 `Active work` 还是索引内。
+`## Active work` 要能到达映射后 `active/` 直属的每个活跃或受阻计划。计划少时直接写 Markdown 链接，如 `[当前计划](exec-plans/active/task.md#resume-snapshot)`，计划链接也可不带锚点。计划多时用不带片段的 `[活跃计划](exec-plans/active/index.md)` 指向映射后的索引，并在索引中用实际链接（如 `[当前计划](task.md)`）列出各计划。项目状态只摘要优先级，完整清单由索引维护。每段相对路径以所在文档的目录为基准，纯文本文件名或只在显示文字里出现的文件名不算链接。缺少可达入口时，检查器会告警并指出断点在 `Active work` 还是索引内。
 
 替换前确认被取代的验证计数、发布日志和排障步骤已存入所属计划、运维文档或验证记录，缺失时先补录。再原位替换旧段落，仅保留影响当前项目判断的摘要和来源链接。多个环境的 `Environment divergence` 宜用简表列出环境、当前差异和来源。
 
@@ -107,13 +95,13 @@ verified_commit: git-commit-or-working-tree-marker
 
 | `work_status` | `Next action` | 其他要求 |
 | --- | --- | --- |
-| `active` | 优先计划快照的链接，或无计划时的具体动作 | 不接受裸 `None`、`Unknown` 或“继续开发” |
-| `waiting` | 解除等待后要执行的动作或计划入口 | `Blocked or awaiting` 说明等待对象，另加 `Resume when` 章节说明解除条件 |
+| `active` | 优先计划快照的链接，或无计划时的具体动作 | 下一动作不能是占位值 |
+| `waiting` | 解除等待后要执行的具体动作或计划入口 | `Blocked or awaiting` 说明等待对象，另加 `Resume when` 章节说明解除条件 |
 | `idle` | `None` | `Active work` 为 `None`，不存在 active/blocked 计划；另加 `Resume when` 章节说明启动条件，例如“收到有明确范围的新任务” |
 
 例如，等待样本时，`Resume when` 写“收到已授权的会议录音”，`Next action` 写“用该录音对照人工稿核验转写”。若项目处于 `idle`，`Next action` 填 `None`，`Resume when` 写明重新启动工作的条件。
 
-事实字段中，`None` 表示已确认没有，`Unknown` 表示待核验并需说明核验位置，`Not applicable` 表示不适用。`owner` 可省略，仅在跨团队或对外责任边界会改变下一步时填写实际负责的人或团队。需要填写恢复条件、后续动作时，写明触发事件和要执行的工作。
+事实字段中，`None` 表示已确认没有，`Unknown` 表示待核验并需说明核验位置，`Not applicable` 表示不适用。它们不能代替必填的动作或恢复条件，加反引号也不改变含义。需要填写恢复条件、后续动作时，写明触发事件和要执行的工作。责任归属按[元数据约定](doc-contracts.md#元数据约定)记录。
 
 以下变化触发项目状态更新：
 
@@ -145,7 +133,7 @@ verified_commit: git-commit-or-working-tree-marker
 
 快照正文可读字符 ≤ 1500，计数口径同项目状态。原位替换前，将上一轮进展、发现和验证按日期分别移入计划内的 `## Progress`、`## Discoveries`、`## Validation`，决策继续记入 `## Decision log`。快照只留模板中的当前状态字段和最近一次验证，不加 `Prior verified state`、`Initial verification`、`Follow-up verification`、`Previous verification` 等多轮字段，也不叠加带日期的修复条目。
 
-只有任务变化影响项目整体判断时才更新项目摘要。`blocked` 计划必须明确阻塞或等待对象、解除条件和恢复后的动作。验证字段尚未核实时允许 `Unknown`，并在 `## Validation` 说明未覆盖范围；命令与结果按实际执行情况记录。
+只有任务变化影响项目整体判断时才更新项目摘要。`blocked` 计划必须明确阻塞或等待对象、解除条件和恢复后的动作。四项验证字段记录在 `Last verified` 条目下。尚未核实时允许填 `Unknown`，在 `## Validation` 说明未覆盖范围。命令与结果按实际执行情况记录。
 
 ## 计划关闭事务
 
