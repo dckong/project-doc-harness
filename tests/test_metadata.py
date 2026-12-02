@@ -32,6 +32,82 @@ class MetadataAndLifecycleTests(ResumableRepoTestCase):
                 self.assertEqual(result, 1, output)
                 self.assertIn(expected, output)
 
+    def test_quoted_fields_with_inline_comments_pass_metadata_checks(self) -> None:
+        today = dt.date.today().isoformat()
+        self.write(
+            "ARCHITECTURE.md",
+            "---\n"
+            "doc_type: 'architecture' # TODO is an example\n"
+            'status: "active" # TBD is an example\n'
+            f"last_reviewed: '{today}' # verified\n"
+            "# Comment with a colon: TODO TBD\n"
+            "source: https://example.test:8443/guide#source # reference\n"
+            "---\n# System\n\nUse `TODO` and `TBD` as examples.\n",
+        )
+        output = self.assert_strict_warnings()
+        self.assertNotIn("TODO/TBD placeholder(s)", output)
+
+    def test_unchecked_frontmatter_fields_with_yaml_quoting_do_not_error(self) -> None:
+        today = dt.date.today().isoformat()
+        self.write(
+            "ARCHITECTURE.md",
+            "---\n"
+            "doc_type: architecture\n"
+            "status: active\n"
+            f"last_reviewed: {today}\n"
+            'title: "He said \\"hi\\""\n'
+            "summary: 'it''s fine'\n"
+            "---\n# System\n",
+        )
+        self.assert_strict_warnings()
+
+    def test_malformed_scalar_errors_identify_line_and_field_without_cascading(self) -> None:
+        today = dt.date.today().isoformat()
+        fields = {
+            "doc_type": "architecture",
+            "status": "active",
+            "last_reviewed": today,
+        }
+        for field, malformed, reason, line in (
+            ("doc_type", '"architecture', "unclosed double quote", 2),
+            ("status", "'active' trailing text", "after the closing quote", 3),
+            ("last_reviewed", f"'{today}", "unclosed single quote", 4),
+            ("last_reviewed", f'"{today}"#not-a-comment', "after the closing quote", 4),
+            ("last_reviewed", '"' + today + r'\"', "escaped double quotes are not supported", 4),
+        ):
+            with self.subTest(field=field, malformed=malformed):
+                values = dict(fields, **{field: malformed})
+                header = "\n".join(f"{key}: {value}" for key, value in values.items())
+                self.write("ARCHITECTURE.md", f"---\n{header}\n---\n\n# System\n")
+                result, output = self.audit(strict=False)
+                self.assertEqual(result, 1, output)
+                self.assertIn("1 error(s), 0 warning(s)", output)
+                self.assertRegex(output, rf"(?m)^ERROR: ARCHITECTURE\.md:{line}: .*{field}.*{reason}")
+
+    def test_current_placeholders_include_parsed_scalar_values_and_prose_only(self) -> None:
+        self.write(
+            "ARCHITECTURE.md",
+            metadata("architecture", "active", (
+                'summary: "Resolve TODO # and TBD" # TODO is an example\n'
+                "# Note: TBD is an example\n"
+            )) + "# Guide\n\n"
+            "TODO, real prose. `TBD` and `` TODO `` are code examples.\n\n"
+            r"Escaped opening tick is prose: \`TBD." "\n\n"
+            "~~~example\nTODO TBD\n~~~\n",
+        )
+        output = self.assert_strict_warnings("ARCHITECTURE.md is current but contains 4 TODO/TBD placeholder(s)")
+        self.assertIn("INFO: found 4 TODO/TBD placeholder(s)", output)
+        self.assertEqual(self.audit(strict=False)[0], 0)
+
+    def test_historical_placeholders_are_informational_only(self) -> None:
+        self.write(
+            "ARCHITECTURE.md",
+            metadata("architecture", "deprecated", "deprecation_reason: Permanently retired\n")
+            + "# Archived system\n\nTODO was never implemented.\n",
+        )
+        output = self.assert_strict_warnings()
+        self.assertIn("INFO: found 1 TODO/TBD placeholder(s)", output)
+
     def test_current_docs_may_omit_owner_in_strict_mode(self) -> None:
         for relative in (
             "ARCHITECTURE.md",

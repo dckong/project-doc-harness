@@ -175,7 +175,9 @@ def markdown_files(root: Path, layout: Layout | None = None) -> list[Path]:
     paths = []
     for path in root.rglob("*.md"):
         relative = path.relative_to(root)
-        if not any(part in ignored for part in relative.parts) and not (layout and layout.excludes(relative)):
+        if any(part in ignored for part in relative.parts) or (layout and layout.excludes(relative)):
+            continue
+        if path.is_file():
             paths.append(path)
     return sorted(paths)
 
@@ -191,9 +193,9 @@ AGENTS_TEMPLATE = """# Repository Guide
 
 ## Commands
 
-- Build: `TODO`
-- Test: `TODO`
-- Lint: `TODO`
+- Build: TODO
+- Test: TODO
+- Lint: TODO
 
 ## Non-negotiable rules
 
@@ -463,7 +465,7 @@ def scaffold(root: Path, with_project_state: bool = False, selected: list[str] |
         )
     for canonical in layout.files():
         path = layout.path(canonical)
-        if path.exists():
+        if path.exists() or path.is_symlink():
             continue
         # Rewrite template links relative to the selected destination, omitting
         # navigation entries for roles the project has not adopted.
@@ -487,9 +489,11 @@ def scaffold(root: Path, with_project_state: bool = False, selected: list[str] |
     # when its author uses a different heading or navigation format.
     if "project-state" in layout.artifacts:
         agents = root / "AGENTS.md"
-        target = layout.relative("docs/PROJECT_STATE.md")
-        if not _has_local_link(root, agents, layout.path("docs/PROJECT_STATE.md")):
+        state = layout.path("docs/PROJECT_STATE.md")
+        if not (agents.is_file() and _has_local_link(root, agents, state)):
+            target = layout.relative("docs/PROJECT_STATE.md")
             print(f"ACTION_REQUIRED: add a link from AGENTS.md to {target}; existing Markdown was preserved")
+            print(f"- [Current project state]({quote(target, safe='/')})")
     for path in created:
         print(f"CREATED_OR_UPDATED: {path.relative_to(root)}")
     if not created:
@@ -501,25 +505,81 @@ def scaffold(root: Path, with_project_state: bool = False, selected: list[str] |
 # -- Markdown & Frontmatter Parsing ------------------------------------------
 
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)^---(?:\n|$)", re.MULTILINE | re.DOTALL)
+_FRONTMATTER_COMMENT_RE = re.compile(r"\s+#")
+_CHECKED_FRONTMATTER_FIELDS = {
+    "doc_type",
+    "status",
+    "last_reviewed",
+    "owner",
+    "updated_at",
+    "observed_at",
+    "observation_max_age_days",
+    "verified_commit",
+    "work_status",
+    "superseded_by",
+    "deprecation_reason",
+}
 _READABLE_LINK_RE = re.compile(r"!?\[([^\]\n]*)\]\((?:\\.|[^()\\\n]|\((?:\\.|[^()\\\n])*\))*\)")
 
 
 def _split_frontmatter(text: str) -> tuple[str | None, str]:
-    text = text.replace("\r\n", "\n")
+    text = text.lstrip("\ufeff").replace("\r\n", "\n")
     match = _FRONTMATTER_RE.match(text)
     return (match[1], text[match.end():]) if match else (None, text)
 
 
-def frontmatter(text: str) -> dict[str, str] | None:
+class FrontmatterScalarError(NamedTuple):
+    line: int
+    field: str
+    reason: str
+
+
+def _frontmatter_scalar(raw: str) -> str:
+    value = raw.lstrip()
+    if value.startswith(("'", '"')):
+        quote_char = value[0]
+        end = value.find(quote_char, 1)
+        if end == -1:
+            kind = "single" if quote_char == "'" else "double"
+            raise ValueError(f"unclosed {kind} quote")
+        if quote_char == '"':
+            prefix = value[:end]
+            if (len(prefix) - len(prefix.rstrip("\\"))) % 2:
+                raise ValueError("escaped double quotes are not supported")
+        rest = value[end + 1:]
+        if rest.strip() and not _FRONTMATTER_COMMENT_RE.match(rest):
+            raise ValueError("expected whitespace and an inline comment after the closing quote")
+        return value[1:end]
+
+    # Match against the raw value so `key: # comment` stays distinct from `key:#tag`.
+    comment = _FRONTMATTER_COMMENT_RE.search(raw)
+    return (raw[:comment.start()] if comment else raw).strip()
+
+
+def _parse_frontmatter(text: str) -> tuple[dict[str, str] | None, list[FrontmatterScalarError]]:
     header, _ = _split_frontmatter(text)
     if header is None:
-        return None
+        return None, []
     values: dict[str, str] = {}
-    for line in header.splitlines():
-        if ":" in line:
-            key, value = line.split(":", 1)
-            values[key.strip()] = value.strip()
-    return values
+    errors: list[FrontmatterScalarError] = []
+    for number, line in enumerate(header.split("\n"), start=2):
+        if line.lstrip().startswith("#") or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        if not key:
+            continue
+        try:
+            values[key] = _frontmatter_scalar(value)
+        except ValueError as exc:
+            values.pop(key, None)
+            if key in _CHECKED_FRONTMATTER_FIELDS:
+                errors.append(FrontmatterScalarError(number, key, str(exc)))
+    return values, errors
+
+
+def frontmatter(text: str) -> dict[str, str] | None:
+    return _parse_frontmatter(text)[0]
 
 
 def body_without_frontmatter(text: str) -> str:
@@ -532,7 +592,8 @@ _FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _ATX_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)")
 _SETEXT_RE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 _INLINE_BREAK_RE = re.compile(
-    r"\n(?=[ \t]*(?:>[ \t]*)*(?:\n|$|#{1,6}(?:[ \t]|$)|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+))"
+    r"\n(?=[ \t]*(?:>[ \t]*)*(?:\n|$|#{1,6}(?:[ \t]|$)|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+"
+    r"|(?:=+|-+|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})[ \t]*(?=\n|$)))"
 )
 _BACKTICK_RE = re.compile(r"`+")
 _ESCAPE_RE = re.compile(r"\\([" + re.escape(string.punctuation) + "])")
@@ -760,7 +821,12 @@ class _InlineToken(NamedTuple):
     target: str = ""
 
 
-def _inline_tokens(text: str) -> list[_InlineToken]:
+def _inline_tokens(
+    text: str,
+    *,
+    code_spans: list[tuple[int, int]] | None = None,
+    link_destinations: list[tuple[int, int]] | None = None,
+) -> list[_InlineToken]:
     """Tokenize local structures relevant to links and heading text."""
     # Map each run to the next run of the same length so different-length
     # backticks inside a code span are literal and unmatched runs stay text.
@@ -770,6 +836,10 @@ def _inline_tokens(text: str) -> list[_InlineToken]:
         size = len(run[0])
         if size in next_run:
             code_ends[run.start()] = next_run[size]
+        # A backslash can escape the first backtick of an opening run. If
+        # that happens, the remaining backticks can still open a code span.
+        if size - 1 in next_run:
+            code_ends[run.start() + 1] = next_run[size - 1]
         next_run[size] = run
 
     tokens: list[_InlineToken] = []
@@ -786,6 +856,8 @@ def _inline_tokens(text: str) -> list[_InlineToken]:
                 value = _code_span_text(text[pos:close.start()])
                 pos = close.end()
                 tokens.append(_InlineToken(start, pos, "literal", value))
+                if code_spans is not None:
+                    code_spans.append((start, pos))
         elif mark[0] == "<":
             kind = "comment" if mark.startswith("<!--") else "html"
             tokens.append(_InlineToken(start, pos, kind, mark))
@@ -805,6 +877,8 @@ def _inline_tokens(text: str) -> list[_InlineToken]:
                 del tokens[token_count:]
                 value = text[opening.end():start]
                 tokens.append(_InlineToken(opening.start(), pos, kind, value, target))
+                if link_destinations is not None:
+                    link_destinations.append((start, pos))
     return tokens
 
 
@@ -812,9 +886,20 @@ def _markdown_body(text: str) -> str:
     return without_fenced_code(body_without_frontmatter(text))
 
 
+def _inline_blocks(body: str) -> Iterator[str]:
+    for block in _INLINE_BREAK_RE.split(body):
+        first, newline, rest = block.partition("\n")
+        if newline and _ATX_RE.fullmatch(_container_content(first)[0]):
+            # An ATX heading's inline markup cannot continue on the next line.
+            yield first
+            yield rest
+        else:
+            yield block
+
+
 def iter_markdown_links(text: str) -> Iterator[str]:
     """Yield inline link destinations, excluding images and code examples."""
-    for block in _INLINE_BREAK_RE.split(_markdown_body(text)):
+    for block in _inline_blocks(_markdown_body(text)):
         for token in _inline_tokens(block):
             if token.kind == "link" and token.target:
                 yield token.target
@@ -905,7 +990,7 @@ class _ExplicitAnchors(HTMLParser):
 def _markdown_anchors(text: str) -> set[str]:
     body = _markdown_body(text)
     explicit = _ExplicitAnchors()
-    for block in _INLINE_BREAK_RE.split(body):
+    for block in _inline_blocks(body):
         for token in _inline_tokens(block):
             if token.kind == "html":
                 explicit.feed(token.value)
@@ -950,6 +1035,21 @@ CURRENT_OWNER_STATUSES = {"active", "blocked", "accepted", "implemented"}
 HISTORICAL_STATUSES = {"completed", "cancelled", "rejected", "superseded", "deprecated"}
 META_FIELDS = ("doc_type", "status", "last_reviewed")
 PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD)\b")
+_LEGACY_COMMAND_RE = re.compile(r"^[ \t]*[-+*][ \t]+(?:Build|Test|Lint)[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
+# Match home paths, not repository-relative paths or variable references.
+# The named script also catches nonstandard installs inside tool home directories.
+_PERSONAL_SKILL_PATH_RE = re.compile(
+    r"""(?<![\w./~\\$])(?:~[\\/]+|\$\{?HOME\}?[\\/]+|/root/|/(?:Users|home)/[^/\\`"'<>]+/|[A-Z]:[\\/]+Users[\\/]+[^/\\`"'<>]+[\\/]+)"""
+    r"""(?:\.(?:codex|agents)[\\/]+skills(?=[\\/\s`"')\]>]|$)"""
+    r"""|\.gemini[\\/]+(?:config[\\/]+)?skills(?=[\\/\s`"')\]>]|$)"""
+    r"""|\.(?:codex|gemini)[\\/]+(?:[^\s`"'<>\\/]+[\\/]+)*doc_harness\.py\b)""",
+    re.IGNORECASE,
+)
+
+ACTIVE_PLANS = "docs/exec-plans/active"
+COMPLETED_PLANS = "docs/exec-plans/completed"
+PLAN_AREAS = (ACTIVE_PLANS, COMPLETED_PLANS)
+_NAVIGATION_FILENAMES = {"index.md", "readme.md", "agents.md"}
 
 PROJECT_STATE_MAX_READABLE_CHARS = 1800
 RESUME_SNAPSHOT_MAX_READABLE_CHARS = 1500
@@ -998,6 +1098,58 @@ class Report:
         )
 
 
+def _placeholder_count(text: str, data: dict[str, str] | None, *, root_agents: bool = False) -> int:
+    body = _markdown_body(text)
+    count = sum(len(PLACEHOLDER_RE.findall(value)) for value in (data or {}).values())
+    for block in _inline_blocks(body):
+        if not PLACEHOLDER_RE.search(block):
+            continue
+        code_spans: list[tuple[int, int]] = []
+        link_destinations: list[tuple[int, int]] = []
+        _inline_tokens(block, code_spans=code_spans, link_destinations=link_destinations)
+        skipped = sorted(
+            [(start, end, True) for start, end in code_spans]
+            + [(start, end, False) for start, end in link_destinations]
+        )
+        pos = 0
+        for start, end, is_code_span in skipped:
+            if start < pos:
+                continue
+            count += len(PLACEHOLDER_RE.findall(block, pos, start))
+            if is_code_span and root_agents and _unwrap_inline_code(block[start:end]).strip() in {"TODO", "TBD"}:
+                # Match a legacy scaffold command only when its entire value
+                # is this span. Other code examples remain excluded.
+                line_start = block.rfind("\n", 0, start) + 1
+                line_end = block.find("\n", start)
+                command = _LEGACY_COMMAND_RE.fullmatch(block[line_start:line_end if line_end >= 0 else None])
+                if command and command[1].strip() == block[start:end]:
+                    count += 1
+            pos = end
+        count += len(PLACEHOLDER_RE.findall(block, pos))
+    return count
+
+
+def check_agents(agents: Path, report: Report) -> int:
+    text = agents.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    if len(lines) > 150:
+        report.errors.append(f"AGENTS.md is {len(lines)} lines; keep the root map at or below 150")
+    elif len(lines) > 120:
+        report.warnings.append(f"AGENTS.md is {len(lines)} lines; consider moving detail into docs/")
+    else:
+        report.info.append(f"AGENTS.md length is {len(lines)} lines")
+    for line_number, line in enumerate(lines, start=1):
+        if _PERSONAL_SKILL_PATH_RE.search(line):
+            report.warnings.append(
+                f"AGENTS.md:{line_number}: hardcoded personal skill path; "
+                "use a repository-relative path or DOC_HARNESS_SKILL_DIR"
+            )
+    count = _placeholder_count(text, frontmatter(text), root_agents=True)
+    if count:
+        report.warnings.append(f"AGENTS.md contains {count} TODO/TBD placeholder(s)")
+    return count
+
+
 def check_links(root: Path, paths: list[Path], report: Report) -> None:
     anchors: dict[Path, set[str]] = {}
     root_path = root.resolve()
@@ -1034,16 +1186,16 @@ def metadata_paths(root: Path, layout: Layout) -> list[Path]:
     for relative in (
         "docs/design-docs",
         "docs/product-specs",
-        "docs/exec-plans/active",
-        "docs/exec-plans/completed",
         "docs/operations",
     ):
         directory = layout.path(relative)
         if not layout.includes(relative) or not directory.is_dir():
             continue
         for path in directory.rglob("*.md"):
-            if path.name.lower() not in {"index.md", "readme.md", "agents.md"}:
+            if path.name.lower() not in _NAVIGATION_FILENAMES and path.is_file():
                 paths.add(path)
+    for area in PLAN_AREAS:
+        paths.update(plan_files(root, area, layout))
     return sorted(paths)
 
 
@@ -1067,7 +1219,7 @@ def expected_doc_type(root: Path, path: Path, layout: Layout) -> str | None:
         return "decision"
     if relative.startswith("docs/product-specs/"):
         return "product-spec"
-    if relative.startswith("docs/exec-plans/"):
+    if Path(relative).parent.as_posix() in PLAN_AREAS and path.name.lower() not in _NAVIGATION_FILENAMES:
         return "plan"
     if relative.startswith("docs/operations/"):
         return "operations"
@@ -1113,22 +1265,27 @@ def freshness_limit(data: dict[str, str], field: str, default: int, display: Pat
     return value
 
 
-def check_freshness(root: Path, path: Path, data: dict[str, str], report: Report, stale_days: int) -> None:
+def check_freshness(
+    root: Path, path: Path, data: dict[str, str], report: Report, stale_days: int, malformed: set[str],
+) -> None:
     doc_type = data.get("doc_type")
     status = data.get("status")
     stall_checked = (
         status == "draft"
         or (doc_type == "plan" and status in {"active", "blocked"})
-        or (doc_type == "project-state" and status == "active" and data.get("work_status") != "idle")
+        or (doc_type == "project-state" and status == "active"
+            and "work_status" not in malformed and data.get("work_status") != "idle")
         or (doc_type == "decision" and status in {"proposed", "accepted"})
     )
-    stall_limit = stale_days if stall_checked else None
-    has_progress_date = doc_type in {"plan", "project-state"} and "updated_at" in data
+    stall_limit = stale_days if stall_checked and not {"doc_type", "status"} & malformed else None
+    uses_progress_date = doc_type in {"plan", "project-state"}
+    has_progress_date = uses_progress_date and ("updated_at" in data or "updated_at" in malformed)
     # Validate both dates when present, but use the work-state date for stall checks.
-    check_date(
-        path, root, data.get("last_reviewed", ""), None if has_progress_date else stall_limit, report,
-    )
-    if has_progress_date:
+    if "last_reviewed" not in malformed:
+        check_date(
+            path, root, data.get("last_reviewed", ""), None if has_progress_date else stall_limit, report,
+        )
+    if has_progress_date and "updated_at" not in malformed:
         check_date(path, root, data["updated_at"], stall_limit, report, "updated_at")
 
     # An observation expires independently of the document's work or review dates.
@@ -1136,10 +1293,10 @@ def check_freshness(root: Path, path: Path, data: dict[str, str], report: Report
         observation_limit = freshness_limit(
             data, "observation_max_age_days", stale_days, path.relative_to(root), report,
         )
-        check_date(
-            path, root, data.get("observed_at", ""),
-            None if status in HISTORICAL_STATUSES else observation_limit, report, "observed_at",
-        )
+        if "observed_at" not in malformed:
+            if status in HISTORICAL_STATUSES or {"observation_max_age_days", "status"} & malformed:
+                observation_limit = None
+            check_date(path, root, data.get("observed_at", ""), observation_limit, report, "observed_at")
 
 
 def _is_placeholder(value: str) -> bool:
@@ -1153,17 +1310,19 @@ def _is_placeholder(value: str) -> bool:
     )
 
 
-def check_replacement(root: Path, path: Path, data: dict[str, str], report: Report) -> None:
+def check_replacement(root: Path, path: Path, data: dict[str, str], report: Report, malformed: set[str]) -> None:
     if data.get("status") not in {"deprecated", "superseded"}:
         return
     replacement = data.get("superseded_by", "")
     display = path.relative_to(root)
     if data.get("status") == "deprecated":
         reason = data.get("deprecation_reason", "")
-        if _is_placeholder(reason):
+        if "deprecation_reason" not in malformed and _is_placeholder(reason):
             report.errors.append(f"{display} is deprecated but has no deprecation_reason")
         if not replacement:
             return
+    if "superseded_by" in malformed:
+        return
     if not replacement or replacement in {"TBD", "None", "Unknown", "Not applicable"}:
         report.errors.append(f"{display} is {data.get('status')} but has no superseded_by target")
         return
@@ -1182,24 +1341,27 @@ def check_replacement(root: Path, path: Path, data: dict[str, str], report: Repo
 def check_metadata(root: Path, report: Report, stale_days: int, layout: Layout) -> None:
     for path in metadata_paths(root, layout):
         text = path.read_text(encoding="utf-8", errors="replace")
-        data = frontmatter(text)
+        data, scalar_errors = _parse_frontmatter(text)
         display = path.relative_to(root)
         if data is None:
             report.warnings.append(f"{display} has no YAML frontmatter")
             continue
+        malformed = {error.field for error in scalar_errors}
+        for error in scalar_errors:
+            report.errors.append(f"{display}:{error.line}: malformed frontmatter field {error.field}: {error.reason}")
         for field in META_FIELDS:
-            if not data.get(field):
+            if field not in malformed and not data.get(field):
                 report.warnings.append(f"{display} is missing metadata: {field}")
 
         doc_type = data.get("doc_type", "")
         expected = expected_doc_type(root, path, layout)
-        if expected and doc_type and doc_type != expected:
+        if "doc_type" not in malformed and expected and doc_type and doc_type != expected:
             report.errors.append(f"{display} has doc_type {doc_type}; expected {expected}")
-        if doc_type and doc_type not in DOC_TYPE_STATUSES:
+        if "doc_type" not in malformed and doc_type and doc_type not in DOC_TYPE_STATUSES:
             report.errors.append(f"{display} has unknown doc_type: {doc_type}")
         status = data.get("status", "")
         allowed = DOC_TYPE_STATUSES.get(doc_type)
-        if allowed is not None and status not in allowed:
+        if not {"doc_type", "status"} & malformed and allowed is not None and status not in allowed:
             report.errors.append(
                 f"{display} has invalid status {status or '<missing>'} for {doc_type}; "
                 f"expected one of {', '.join(sorted(allowed))}"
@@ -1210,18 +1372,19 @@ def check_metadata(root: Path, report: Report, stale_days: int, layout: Layout) 
             and data["owner"].strip().casefold() in {"", "tbd", "todo", "unknown", "none", "not applicable"}
         ):
             report.warnings.append(f"{display} is current work or authority but owner is {data['owner'] or 'empty'}")
-        check_freshness(root, path, data, report, stale_days)
-        if doc_type == "project-state":
+        check_freshness(root, path, data, report, stale_days, malformed)
+        if doc_type == "project-state" and "verified_commit" not in malformed:
             commit = data.get("verified_commit", "")
             if commit == "Unknown":
                 report.info.append(f"{display} verified_commit is Unknown; no verified revision claimed")
             elif _is_placeholder(commit):
                 report.warnings.append(f"{display} has no verified_commit")
-        check_replacement(root, path, data, report)
+        check_replacement(root, path, data, report, malformed)
 
-        placeholders = len(PLACEHOLDER_RE.findall(text))
-        if status in CURRENT_OWNER_STATUSES and placeholders:
-            report.warnings.append(f"{display} is current but contains {placeholders} TODO/TBD placeholder(s)")
+        if status in CURRENT_OWNER_STATUSES:
+            placeholders = _placeholder_count(text, data)
+            if placeholders:
+                report.warnings.append(f"{display} is current but contains {placeholders} TODO/TBD placeholder(s)")
 
 
 def is_placeholder_action(value: str) -> bool:
@@ -1235,8 +1398,24 @@ def plan_files(root: Path, area: str, layout: Layout) -> list[Path]:
     return sorted(
         path
         for path in directory.glob("*.md")
-        if path.name.lower() not in {"index.md", "readme.md"}
+        if path.is_file() and path.name.lower() not in _NAVIGATION_FILENAMES
     )
+
+
+def check_nested_plan_declarations(root: Path, paths: list[Path], report: Report, layout: Layout) -> None:
+    for area in PLAN_AREAS:
+        if not layout.includes(area):
+            continue
+        directory = layout.path(area)
+        for path in paths:
+            if path.parent == directory or not path.is_relative_to(directory):
+                continue
+            data = frontmatter(path.read_text(encoding="utf-8", errors="replace")) or {}
+            if data.get("doc_type") == "plan":
+                report.warnings.append(
+                    f"{path.relative_to(root)} declares doc_type: plan; "
+                    f"move it directly under {directory.relative_to(root)}/"
+                )
 
 
 def check_resume_snapshot(root: Path, path: Path, report: Report) -> None:
@@ -1275,7 +1454,7 @@ def check_resume_snapshot(root: Path, path: Path, report: Report) -> None:
             report.errors.append(f"{display} Resume snapshot Last verified is missing: {label}")
             continue
         value = _unwrap_inline_code(value).strip()
-        if value in ("", "TBD", "TODO"):
+        if value.casefold() in {"", "tbd", "todo", "none"}:
             report.warnings.append(f"{display} Resume snapshot Last verified has no value for: {label}")
         elif value == "Unknown":
             report.info.append(f"{display} Resume snapshot {label} is Unknown; evidence is incomplete")
@@ -1299,20 +1478,22 @@ def check_completion_notes(root: Path, path: Path, report: Report) -> None:
 
 
 def check_plan_contracts(root: Path, report: Report, layout: Layout) -> list[Path]:
-    active = plan_files(root, "docs/exec-plans/active", layout)
-    completed = plan_files(root, "docs/exec-plans/completed", layout)
+    active = plan_files(root, ACTIVE_PLANS, layout)
+    completed = plan_files(root, COMPLETED_PLANS, layout)
     for path in active:
-        data = frontmatter(path.read_text(encoding="utf-8", errors="replace")) or {}
-        if data.get("status") not in {"active", "blocked"}:
+        data, scalar_errors = _parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        status = (data or {}).get("status")
+        if status not in {"active", "blocked"} and not any(error.field == "status" for error in scalar_errors):
             report.errors.append(
-                f"{path.relative_to(root)} is in active/ but status is {data.get('status') or 'missing'}"
+                f"{path.relative_to(root)} is in active/ but status is {status or 'missing'}"
             )
         check_resume_snapshot(root, path, report)
     for path in completed:
-        data = frontmatter(path.read_text(encoding="utf-8", errors="replace")) or {}
-        if data.get("status") not in {"completed", "cancelled"}:
+        data, scalar_errors = _parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        status = (data or {}).get("status")
+        if status not in {"completed", "cancelled"} and not any(error.field == "status" for error in scalar_errors):
             report.errors.append(
-                f"{path.relative_to(root)} is in completed/ but status is {data.get('status') or 'missing'}"
+                f"{path.relative_to(root)} is in completed/ but status is {status or 'missing'}"
             )
         check_completion_notes(root, path, report)
     return active
@@ -1381,8 +1562,10 @@ def check_project_state(root: Path, active_plans: list[Path], report: Report, la
             report.errors.append(f"{display} has empty section: {heading}")
     if active_plans:
         _check_active_plan_reachability(root, path, text, active_plans, report, layout)
-    data = frontmatter(text) or {}
-    work_status = data.get("work_status", "active")
+    data, scalar_errors = _parse_frontmatter(text)
+    if any(error.field == "work_status" for error in scalar_errors):
+        return  # check_metadata reports the malformed scalar.
+    work_status = (data or {}).get("work_status", "active")
     if work_status not in {"active", "waiting", "idle"}:
         report.errors.append(f"{display} has invalid work_status: {work_status}")
     next_action = section_text(text, "Next action")
@@ -1418,8 +1601,7 @@ def check_indexes(root: Path, report: Report, layout: Layout) -> None:
     for area in (
         "docs/design-docs",
         "docs/product-specs",
-        "docs/exec-plans/active",
-        "docs/exec-plans/completed",
+        *PLAN_AREAS,
     ):
         if not layout.includes(area):
             continue
@@ -1430,11 +1612,11 @@ def check_indexes(root: Path, report: Report, layout: Layout) -> None:
         index_text = index.read_text(encoding="utf-8", errors="replace")
         linked = {target for target, _ in _local_link_targets(repo, index, index_text)}
         for path in sorted(directory.glob("*.md")):
-            if path.name == "index.md":
+            if path.name.lower() in _NAVIGATION_FILENAMES or not path.is_file():
                 continue
-            if path.name not in index_text and path.resolve() not in linked:
+            if path.resolve() not in linked:
                 report.warnings.append(
-                    f"{path.relative_to(root)} is not mentioned in {index.relative_to(root)}"
+                    f"{path.relative_to(root)} is missing a real Markdown link in {index.relative_to(root)}"
                 )
 
 
@@ -1457,27 +1639,21 @@ def audit(root: Path, strict: bool, stale_days: int) -> int:
             report.errors.append(f"missing required directory: {layout.relative(canonical)}")
 
     agents = root / "AGENTS.md"
-    if agents.is_file():
-        lines = len(agents.read_text(encoding="utf-8", errors="replace").splitlines())
-        if lines > 150:
-            report.errors.append(f"AGENTS.md is {lines} lines; keep the root map at or below 150")
-        elif lines > 120:
-            report.warnings.append(f"AGENTS.md is {lines} lines; consider moving detail into docs/")
-        else:
-            report.info.append(f"AGENTS.md length is {lines} lines")
+    placeholders = check_agents(agents, report) if agents.is_file() else 0
 
     paths = markdown_files(root, layout)
     check_links(root, paths, report)
     check_metadata(root, report, stale_days, layout)
+    check_nested_plan_declarations(root, paths, report, layout)
     active_plans = check_plan_contracts(root, report, layout)
     check_project_state(root, active_plans, report, layout)
     check_decision_contracts(root, report, layout)
     check_indexes(root, report, layout)
 
-    placeholders = sum(
-        len(PLACEHOLDER_RE.findall(path.read_text(encoding="utf-8", errors="replace")))
-        for path in paths
-    )
+    for path in paths:
+        if path != agents:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            placeholders += _placeholder_count(text, frontmatter(text))
     if placeholders:
         report.info.append(f"found {placeholders} TODO/TBD placeholder(s) requiring project knowledge")
 

@@ -9,13 +9,26 @@ import sys
 import tempfile
 from pathlib import Path
 
-from support import SCRIPT, HarnessFixture, TemporaryRepoTestCase, doc_harness, metadata
+from support import SCRIPT, HarnessFixture, ResumableRepoTestCase, TemporaryRepoTestCase, doc_harness, metadata
 
 
 class LayoutAndScaffoldTests(TemporaryRepoTestCase):
     def scaffold(self, **kwargs) -> None:
         with contextlib.redirect_stdout(io.StringIO()):
             doc_harness.scaffold(self.root, **kwargs)
+
+    def finish_entry_scaffold(self) -> None:
+        path = self.root / "AGENTS.md"
+        content = path.read_text(encoding="utf-8")
+        for pending, resolved in (
+            ("TODO: Describe the project in one sentence.", "Maintain the example project."),
+            ("TODO: Name the most important boundary or invariant.", "Keep checks reproducible."),
+            ("Build: TODO", "Build: `make`"),
+            ("Test: TODO", "Test: `make test`"),
+            ("Lint: TODO", "Lint: `make lint`"),
+        ):
+            content = content.replace(pending, resolved)
+        path.write_text(content, encoding="utf-8")
 
     def configure(self, artifacts: dict[str, str]) -> None:
         (self.root / "doc-harness.json").write_text(json.dumps({"artifacts": artifacts}))
@@ -157,6 +170,7 @@ class LayoutAndScaffoldTests(TemporaryRepoTestCase):
             "artifacts": {"references": "docs/references"},
         })
         self.configure({})
+        self.finish_entry_scaffold()
         result, output = self.audit()
         self.assertEqual(result, 0, output)
         self.assertEqual(doc_harness.Layout.load(self.root).artifacts, {})
@@ -164,8 +178,9 @@ class LayoutAndScaffoldTests(TemporaryRepoTestCase):
     def test_default_scaffold_creates_only_entry_and_passes_structure(self) -> None:
         self.scaffold()
         self.assertEqual({p.name for p in self.root.iterdir()}, {"AGENTS.md"})
-        result, output = self.audit()
+        result, output = self.audit(strict=False)
         self.assertEqual(result, 0, output)
+        self.assertIn("0 error(s), 1 warning(s)", output)
         self.assertNotIn("docs/", (self.root / "AGENTS.md").read_text())
 
     def test_entry_is_still_required(self) -> None:
@@ -201,6 +216,7 @@ class LayoutAndScaffoldTests(TemporaryRepoTestCase):
         self.assertIn("](decisions/index.md)", architecture.read_text())
         self.assertIn("](handbook/system.md)", (self.root / "AGENTS.md").read_text())
         architecture.write_text(metadata("architecture", "active") + "# System\n")
+        self.finish_entry_scaffold()
         result, output = self.audit()
         self.assertEqual(result, 0, output)
 
@@ -246,6 +262,10 @@ class LayoutAndScaffoldTests(TemporaryRepoTestCase):
                 self.assertEqual("ACTION_REQUIRED" in output.getvalue(), action_required)
                 if action_required:
                     self.assertIn("add a link from AGENTS.md to guide space/state #?.md", output.getvalue())
+                    self.assertIn(
+                        "- [Current project state](guide%20space/state%20%23%3F.md)",
+                        output.getvalue(),
+                    )
 
     def test_custom_plan_and_state_contracts_remain_enforced(self) -> None:
         self.configure({"plans": "handbook/work", "project-state": "handbook/now.md"})
@@ -289,6 +309,7 @@ class LayoutAndScaffoldTests(TemporaryRepoTestCase):
 
     def test_debt_tracker_alone_does_not_require_plan_directories(self) -> None:
         self.scaffold()
+        self.finish_entry_scaffold()
         debt = self.root / "docs/exec-plans/tech-debt-tracker.md"
         debt.parent.mkdir(parents=True)
         debt.write_text(metadata("tech-debt", "active") + "# Debt\n\nNo known debt.\n")
@@ -320,7 +341,11 @@ class LayoutAndScaffoldTests(TemporaryRepoTestCase):
         self.assertEqual(result, 0, output)
 
     def test_init_preserves_existing_entry_and_reports_missing_link(self) -> None:
-        for original in ("# Existing\n\n## Documentation map\n\nUser text.\n", "# Existing\n\n## 项目导航\n\n用户内容。\n"):
+        for original in (
+            "# Existing\n\n## Documentation map\n\nUser text.\n",
+            "# Existing\n\n## 项目导航\n\n用户内容。\n",
+            doc_harness.AGENTS_TEMPLATE,
+        ):
             with self.subTest(original=original), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 path = root / "AGENTS.md"
@@ -333,3 +358,34 @@ class LayoutAndScaffoldTests(TemporaryRepoTestCase):
                 report = doc_harness.Report()
                 doc_harness.check_project_state(root, [], report, doc_harness.Layout.load(root))
                 self.assertIn("AGENTS.md does not link docs/PROJECT_STATE.md", report.errors)
+
+
+class IndexTests(ResumableRepoTestCase):
+    def test_indexes_require_real_document_links_and_leave_fragments_to_link_checks(self) -> None:
+        area = "docs/product-specs"
+        for name in ("a", "data"):
+            self.extra_document(area, name, metadata("product-spec", "active") + f"# {name}\n")
+        index = self.root / area / "index.md"
+
+        for example in (
+            "",
+            "Read a.md next.\n",
+            "[a.md](data.md)\n",
+            "`[A](a.md)`\n",
+            "```md\n[A](a.md)\n```\n",
+        ):
+            with self.subTest(example=example):
+                index.write_text("# Index\n\n[Data](data.md)\n\n" + example, encoding="utf-8")
+                self.assert_strict_warnings(f"{area}/a.md is missing a real Markdown link in {area}/index.md")
+                self.assertEqual(self.audit(strict=False)[0], 0)
+
+        index.write_text("[Data](data.md)\n[A](./%61.md#a)\n", encoding="utf-8")
+        self.assert_strict_warnings()
+        index.write_text("[Data](data.md)\n[A](./%61.md#missing)\n", encoding="utf-8")
+        self.assert_strict_warnings(f"broken anchor in {area}/index.md: ./%61.md#missing")
+
+    def test_indexes_skip_navigation_files(self) -> None:
+        for area in ("docs/product-specs", "docs/exec-plans/active"):
+            (self.root / area / "README.md").write_text("# Directory guide\n", encoding="utf-8")
+            (self.root / area / "AGENTS.md").write_text("# Local rules\n", encoding="utf-8")
+        self.assert_strict_warnings()

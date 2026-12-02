@@ -1,8 +1,8 @@
 ---
 name: project-doc-harness
-description: Organize, update, and audit repository-local project documentation so agents can find authoritative information and resume work across sessions. Use for requests such as “整理一下项目文档” or “更新项目文档”, including documentation setup, structure and navigation, state handoff, outdated content cleanup, and consistency or link checks.
+description: Organize, update, and audit repository-local documentation so agents can find authoritative sources and resume work. Use for “organize project docs”, “audit repository docs”, “update project state”, “整理一下项目文档”, or “更新项目文档”. Covers navigation, handoffs, cleanup, generated-doc freshness, and consistency. Not for standalone code comments, marketing copy, or writing standalone API usage prose.
 metadata:
-  version: "1.5.0"
+  version: "1.6.0"
 ---
 
 # Project Doc Harness
@@ -13,39 +13,80 @@ metadata:
 
 | 模式 | 何时使用 |
 | --- | --- |
-| Scaffold | 新项目缺少入口或必要工件，需要最小文档骨架。 |
-| Migrate | 文档散乱或重复，需要盘点、映射并整理。 |
-| Audit | 核查结构、链接、元数据、生命周期、新鲜度和可恢复性。默认只读。 |
-| Garden | 日常收尾做[增量核查](#日常任务收尾增量核查)。定期整理时走完整工作流，提炼计划结论、归档历史和登记技术债。 |
+| [Scaffold](#scaffold) | 项目缺少入口或必要工件，需要最小文档骨架。 |
+| [Migrate](#migrate) | 文档散乱、重复或分布在旧路径，需要盘点并整理。 |
+| [Audit](#audit) | 只读核查结构、链接、元数据、生命周期、新鲜度和可恢复性。 |
+| [Garden](#garden) | 日常维护受影响文档，或定期提炼计划结论和清理历史。 |
 
 ## 工作流
 
-1. **读取约束并盘点。** 先读根目录及相关子目录的 `AGENTS.md`、贡献指南、构建配置和现有索引，确认未提交修改。用 `rg --files` 盘点文档、配置、生成输入、任务计划与运行记录，记录各项的读者、权威来源、当前证据和取代关系。产品意图无依据时标记为待确认。发现已有项目 skills 时，按[项目 skills 的文档管理](references/project-skills.md)核对流程归属、入口和产物。
-2. **选用最小结构。** 优先沿用已有路径，按[工件选择与路径映射](references/doc-contracts.md#工件选择与路径映射)声明工件，按[记录分层](references/doc-contracts.md#记录分层)决定是否留证或建立计划。整理旧仓库时先列出新旧路径映射，再执行已授权的迁移。
-3. **写入口和权威地图。** 在根 `AGENTS.md` 保留使命、关键命令、少量红线和任务路由，其他细则通过链接加载。按[资料放在哪里](references/doc-contracts.md#资料放在哪里)维护单一权威来源。产品目标查已批准的规格或决定，实现查代码和测试，部署查目标环境记录。外部来源注明位置、适用版本或日期及访问条件。
-4. **维护可恢复状态。** 跨会话、有活跃计划、多环境或持续运维时读[恢复契约](references/resumability.md)，建立 `PROJECT_STATE.md` 和适用的计划 `Resume snapshot`。原位替换快照并下沉旧证据。任务内变化更新计划，影响项目级判断或入口时才更新项目状态。关闭计划前执行[计划关闭事务](references/resumability.md#计划关闭事务)，把持久结论和未完事项移到后续查找的位置。
-5. **管理生命周期。** 按[元数据约定](references/doc-contracts.md#元数据约定)填写类型、状态、日期及适用的责任字段，按[新鲜度契约](references/doc-contracts.md#新鲜度契约)核验。正文明示目标、实现与部署之间的差异。当前说明失效就在原位置修正，退役材料按[归档与排除](references/doc-contracts.md#归档与排除)处理。
-6. **验证并交付。** 运行下文的严格检查或项目原生检查，并核对仓库自己的文档 lint、链接和生成校验。用变更前的表述、名称和路径查找相关引用，区分当前说明和历史证据。适用时从根入口做[冷启动验收](references/resumability.md#冷启动验收)。交付时报告检查结果、内容审阅结论和仍影响下一步的待验事项。
+先读根目录和相关子目录的 `AGENTS.md`、贡献指南、构建配置及现有索引，确认未提交改动。用 `rg --files` 盘点适用的文档、配置、生成输入、任务计划和运行记录。产品目标查已批准的规格或决定，实现查代码和测试，部署查目标环境记录。没有依据的意图标记为待确认。
 
-### 日常任务收尾增量核查
+### Scaffold
 
-1. 只核对本次变更影响的文档和引用，按需同步。
-2. 仅当项目级判断或入口改变时更新 `PROJECT_STATE.md`。
-3. 运行仓库范围的 `check --strict` 或项目原生等价检查并报告结果。无需更新时写明“已检查受影响文档，无需更新”。
+1. 按[最小结构](references/doc-contracts.md#最小结构)选用必要工件，优先沿用现有位置。需要固定选用范围时，将工件写入 `doc-harness.json`。
+2. 只创建缺失文档。在根 `AGENTS.md` 填写真实的使命、边界、命令和任务路由。建立索引并用实际链接指向权威文档。
+3. 跨会话、有活跃计划、多环境或持续运维时建立项目状态，必要时在计划顶部写恢复快照。已有 `AGENTS.md` 缺少状态链接时，按 `ACTION_REQUIRED` 手动补上。
+4. 补齐当前文档的占位，运行严格检查，沿入口验证新接手者能找到所需文档或恢复工作。
+
+### Migrate
+
+1. 记录各文档的读者、证据、权威来源和取代关系。区分当前文档、提案、历史和外部资料，先列出旧路径到新路径的映射。
+2. 在授权范围内建立新入口和交叉链接，再移动或整合正文。为重复事实保留一个主来源。历史保留日期和原适用范围，失效文档标记替代关系。
+3. 核对现有 frontmatter 和表格，移除已确认虚构的负责人及冗余的 `owner` 列。只有真实责任归属会改变下一步时才记录负责人。
+4. 用旧路径、名称和措辞查找遗漏的引用。运行严格检查及相关项目原生校验，并从根入口做[冷启动验收](references/resumability.md#冷启动验收)。
+
+### Audit
+
+1. 只读盘点已采纳的工件、路径映射和排除项。运行 `check --strict` 或项目原生等价检查。不运行 `init`，不改文件。
+2. 按[机械检查与内容审阅](references/doc-contracts.md#机械检查与内容审阅)复核入口、权威来源、生命周期和新鲜度。适用时从根入口演练冷启动，确认状态和计划能指向可执行的下一步。
+3. 按影响说明机械问题和内容缺口，附文件位置、证据和建议。不在审计中修复。
+
+### Garden
+
+#### 日常任务收尾增量核查
+
+1. 只核对本次变更影响的文档和引用。按需同步主来源、恢复快照与生成输入，通过项目命令重新生成产物。
+2. 任务内变化更新计划。仅当项目级判断或入口改变时更新 `PROJECT_STATE.md`。
+3. 运行仓库范围的 `check --strict` 或项目原生等价检查。无需更新时写明“已检查受影响文档，无需更新”。
 
 增量核查不需要完整冷启动验收。检查发现的问题在本次授权范围内处理，其余在交付时说明。
 
+#### 定期深度清理
+
+1. 复核当前文档、元数据和证据的新鲜度。在原位修正已失效的现行说明。检查现有 frontmatter 和表格，移除已确认虚构的负责人和冗余的 `owner` 列。
+2. 按[计划关闭事务](references/resumability.md#计划关闭事务)把持久结论写回主来源，把未完工作转入新计划或技术债台账。原位替换快照，下沉旧证据，区分应保留的项目历史与应排除的外部副本。
+3. 核对入口是否仍能到达当前文档和计划，运行严格检查，适用时做冷启动验收。交付时报告检查结果及尚待核实的事项。
+
+## 参考文档入口
+
+| 要判断什么 | 直接阅读 |
+| --- | --- |
+| 需要哪些工件，如何接入已有路径 | [最小结构](references/doc-contracts.md#最小结构)、[工件选择与路径映射](references/doc-contracts.md#工件选择与路径映射)、[文件契约](references/doc-contracts.md#文件契约) |
+| 什么是权威来源，是否需要留证或建计划 | [资料放在哪里](references/doc-contracts.md#资料放在哪里)、[记录分层](references/doc-contracts.md#记录分层) |
+| 如何管理责任、日期和历史 | [元数据约定](references/doc-contracts.md#元数据约定)、[新鲜度契约](references/doc-contracts.md#新鲜度契约)、[迁移规则](references/doc-contracts.md#迁移规则)、[归档与排除](references/doc-contracts.md#归档与排除) |
+| 怎么区分机械问题与内容缺口 | [机械检查与内容审阅](references/doc-contracts.md#机械检查与内容审阅) |
+| 如何恢复工作、关闭计划和验收 | [项目状态胶囊](references/resumability.md#项目状态胶囊)、[执行计划恢复快照](references/resumability.md#执行计划恢复快照)、[计划关闭事务](references/resumability.md#计划关闭事务)、[冷启动验收](references/resumability.md#冷启动验收) |
+| 仓库已有项目 skills，文档如何归属和导航 | [盘点与可发现性](references/project-skills.md#盘点与可发现性)、[权威来源与信息归属](references/project-skills.md#权威来源与信息归属) |
+| 内置检查为何失败，脚本如何解析 | [检查器实现与排错](references/checker.md#排查检查失败)，仅在排查检查失败或维护脚本时阅读 |
+
+长参考文档按需按章节读取（可先用 `rg -n '^## '` 定位标题行号再分段阅读），避免一次性读取被截断。
+
 ## 检查入口
 
-本地工作可由当前工具定位已安装的 skill，或设置 `DOC_HARNESS_SKILL_DIR`。在仓库根目录运行：
+先在本次加载的 `SKILL.md` 所在目录下定位 `scripts/doc_harness.py`，并以目标仓库为检查根目录。若 skill 安装在目标仓库的 `.agents/skills/` 下，从目标仓库根目录直接运行：
+
+```bash
+python3 .agents/skills/project-doc-harness/scripts/doc_harness.py check --root . --strict
+```
+
+无法从已加载的 skill 定位脚本时，可显式将 `DOC_HARNESS_SKILL_DIR` 配置为安装目录，从目标仓库根目录运行：
 
 ```bash
 python3 "${DOC_HARNESS_SKILL_DIR:?Set DOC_HARNESS_SKILL_DIR to the installed skill directory}/scripts/doc_harness.py" check --root . --strict
 ```
 
-团队和 CI 使用仓库内固定版本的脚本或项目原生检查器，并在 `AGENTS.md` 记录从仓库根目录运行的相对命令。不要写死个人安装路径。例子见 [README](README.md#直接使用脚本)。
-
-运行 `init` 时只会创建缺失的 Markdown。已有 `AGENTS.md` 缺少项目状态链接时，按 `ACTION_REQUIRED` 提示在文档维护步骤中补齐。内置检查器的[识别范围](references/doc-contracts.md#机械检查与内容审阅)与[语言约定](references/doc-contracts.md#语言约定)都见文档契约。用项目自己的格式时，采用能读取该格式的原生检查器。
+团队和 CI 可将固定版本脚本随目标仓库提交（例如 `scripts/doc_harness.py`），或使用能读取项目格式的原生检查器。在 `AGENTS.md` 记录从仓库根目录运行的相对命令，不写死个人安装路径。运行示例见 [README](README.md#直接使用脚本)。
 
 ## 维护边界
 

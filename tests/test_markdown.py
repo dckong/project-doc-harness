@@ -18,6 +18,25 @@ class FrontmatterTests(unittest.TestCase):
                 })
                 self.assertEqual(doc_harness.body_without_frontmatter(source), "\n# Body\nText.\n")
 
+    def test_scalar_quotes_and_comments_preserve_hashes_fragments_and_colons(self) -> None:
+        source = (
+            "---\n"
+            "# Ignored comment: not a field\n"
+            "doc_type: 'architecture' # doc type\n"
+            'summary: "a # b: c"\t# comment\n'
+            "url: https://example.test:8443/a#fragment # note\n"
+            "tag: # comment only\n"
+            "literal:#TODO\n"
+            "---\n# Title\n"
+        )
+        self.assertEqual(doc_harness.frontmatter(source), {
+            "doc_type": "architecture",
+            "summary": "a # b: c",
+            "url": "https://example.test:8443/a#fragment",
+            "tag": "",
+            "literal": "#TODO",
+        })
+
     def test_closing_delimiter_at_eof_with_or_without_metadata(self) -> None:
         for source, expected in (
             ("---\nstatus: active\n---", {"status": "active"}),
@@ -36,8 +55,33 @@ class FrontmatterTests(unittest.TestCase):
                 self.assertIsNone(doc_harness.frontmatter(source))
                 self.assertEqual(doc_harness.body_without_frontmatter(source), source.replace("\r\n", "\n"))
 
+    def test_utf8_bom_before_frontmatter_is_stripped(self) -> None:
+        source = "\ufeff---\r\ndoc_type: architecture\r\nstatus: active\r\n---\r\n# Body\r\n"
+        self.assertEqual(doc_harness.frontmatter(source), {"doc_type": "architecture", "status": "active"})
+        self.assertEqual(doc_harness.body_without_frontmatter(source), "# Body\n")
+
 
 class InlineCodeSpanTests(unittest.TestCase):
+    def test_placeholder_scanner_counts_only_prose_outside_valid_code_spans(self) -> None:
+        for source, expected in (
+            (r"\`TODO\` and TBD", 2),
+            (r"\``TODO` and TBD", 1),
+            (r"`TODO\` and TBD", 1),
+            (r"\\`TODO` and TBD", 1),
+            ("[Code `TODO`](a.md) and TBD", 1),
+            ("[guide](docs/TODO.md) and ![chart](img/TBD.png)", 0),
+            ("[TODO list](docs/TODO.md)", 1),
+            ("[`TODO` list](docs/TODO.md \"TBD title\")", 0),
+            ("This `is\nTODO` then TBD", 1),
+            ("# Unclosed `\nTODO`", 1),
+            ("Unclosed `\n---\nTODO`", 1),
+            ("`TODO\n\nTBD`", 2),
+            ("``TODO` and TBD", 2),
+            ("```md\nTODO and TBD\n```\n\nTODO", 1),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(doc_harness._placeholder_count(source, None), expected)
+
     def test_unwraps_only_the_whole_code_span_and_normalizes_its_contents(self) -> None:
         for source, expected in (
             ("  `None`\t", "None"),

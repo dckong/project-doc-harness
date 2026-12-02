@@ -57,6 +57,8 @@ git clone https://github.com/dckong/project-doc-harness.git \
 - **Audit**：只读检查结构、链接、元数据、生命周期与可恢复性。
 - **Garden**：日常改动后做受影响范围的增量核查；定期整理时提炼计划结论、归档历史并登记技术债。
 
+已有 `CLAUDE.md` 或 `GEMINI.md` 的仓库可保留工具专用说明，并在文件开头指示先读根 `AGENTS.md`。如果内容完全共享且工具和环境支持，可改用指向根 `AGENTS.md` 的相对符号链接。
+
 <details>
 <summary>命令行脚本与自定义路径</summary>
 
@@ -78,8 +80,10 @@ python3 scripts/doc_harness.py check --root /path/to/your-project \
   --strict --stale-days 90
 ```
 
-- `init` 仅创建缺失的 Markdown，保留已有文件；显式指定的 `--with` 角色会写入目标仓库的 `doc-harness.json`。模板含 `TODO` / `TBD`，补齐后方可通过 `--strict`。
+- `init` 仅创建缺失的 Markdown，保留已有文件。显式指定的 `--with` 角色会写入目标仓库的 `doc-harness.json`。已有 `AGENTS.md` 缺少项目状态链接时，可复制 `ACTION_REQUIRED` 输出的链接手动补上。
+- 根 `AGENTS.md` 或当前受管文档有未填的 `TODO` / `TBD` 时，`check` 会告警，`check --strict` 会失败。默认初始化的根入口需填写使命、边界与 Build、Test、Lint 命令。
 - `check` 退出码：`0` 通过，`1` 存在错误或严格模式警告，`2` 根目录或配置无效。
+- 从 1.5.0 升级到 1.6.0 时，以下收紧可能使既有仓库的 `--strict` 报错：根 `AGENTS.md` 含未填 `TODO` / `TBD` 或硬编码个人 skill 路径、索引仅用纯文本提及而无真实 Markdown 链接、受控 frontmatter 字段存在未闭合或不支持的引号语法。
 
 ### 映射已有文档路径
 
@@ -117,7 +121,8 @@ project-doc-harness/
 ├── references/
 │   ├── doc-contracts.md       # 工件、元数据、新鲜度与检查边界契约
 │   ├── resumability.md        # 跨会话状态、恢复快照与计划关闭契约
-│   └── project-skills.md      # 已有项目 skills 的文档整理规范
+│   ├── project-skills.md      # 已有项目 skills 的文档整理规范
+│   └── checker.md             # 内置检查器的解析规则与排错
 ├── scripts/doc_harness.py     # 单文件初始化与检查脚本
 └── tests/                     # 标准库 unittest 测试
     ├── support.py

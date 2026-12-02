@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from support import ResumableRepoTestCase, doc_harness
+from support import ResumableRepoTestCase, doc_harness, metadata
 
 
 class RecoveryContractTests(ResumableRepoTestCase):
@@ -317,6 +317,8 @@ class ResumeSnapshotFormattingTests(ResumableRepoTestCase):
         original = (self.root / self.PLAN).read_text(encoding="utf-8").replace("status: active", "status: blocked")
         for blocked_by, awaiting, resume, missing in (
             ("`None`", "`Not applicable`", "`Unknown`", ("a Resume when condition", "a blocker or waiting object")),
+            ("`TODO`", "`TBD`", "`None`", ("a Resume when condition", "a blocker or waiting object")),
+            ("`TBD`", "`TODO`", "`` TBD ``", ("a Resume when condition", "a blocker or waiting object")),
             ("`None`", "`Unknown`", "Maintainer approves.", ("a blocker or waiting object",)),
             ("`None`", "Maintainer approval", "`` Not applicable ``", ("a Resume when condition",)),
             ("Maintainer approval", "`None`", "Maintainer approves.", ()),
@@ -336,7 +338,7 @@ class ResumeSnapshotFormattingTests(ResumableRepoTestCase):
         start = original.index("  - commit:")
         end = original.index("\n\n## Context", start)
         labels = ("commit", "environment", "commands", "date")
-        for value in ("", "` `", "`TBD`", "`` TODO ``", "`Unknown`"):
+        for value in ("", "` `", "`TBD`", "`` TODO ``", "`None`", "`Unknown`"):
             with self.subTest(value=value):
                 fields = "\n".join(f"  - {label}: {value}" for label in labels)
                 self.fixture.write(self.PLAN, original[:start] + fields + original[end:])
@@ -572,12 +574,11 @@ class ActiveWorkReachabilityTests(ResumableRepoTestCase):
             "# Active execution plans\n\nexample.md\n\n"
             "[example.md](../../../ARCHITECTURE.md)\n\n`[Example](example.md)`\n",
         )
-        result, output = self.audit()
-        self.assertEqual(result, 1, output)
-        self.assertIn("0 error(s), 1 warning(s)", output)
-        warning = next(line for line in output.splitlines() if line.startswith("WARN:"))
-        for expected in (f"{self.ACTIVE}/index.md", "link", "example.md"):
-            self.assertIn(expected, warning)
+        self.assert_strict_warnings(
+            f"{self.STATE} ## Active work has unreachable active plans: {self.ACTIVE}/example.md; "
+            f"{self.ACTIVE}/index.md is missing real Markdown links to those plans",
+            f"{self.ACTIVE}/example.md is missing a real Markdown link in {self.ACTIVE}/index.md",
+        )
 
     def test_reachability_can_mix_direct_and_index_links(self) -> None:
         self.copy_plan("blocked", blocked=True)
@@ -586,15 +587,52 @@ class ActiveWorkReachabilityTests(ResumableRepoTestCase):
             "[Other active plans](exec-plans/active/index.md)"
         )
         self.fixture.write(
-            f"{self.ACTIVE}/index.md", "example.md is linked from project state.\n\n[Blocked](blocked.md)\n",
+            f"{self.ACTIVE}/index.md", "[Example](example.md)\n\n[Blocked](blocked.md)\n",
         )
         result, output = self.audit()
         self.assertEqual(result, 0, output)
 
-    def test_reachability_preserves_non_recursive_plan_discovery(self) -> None:
-        self.copy_plan("supplemental/nested")
+    def test_nested_markdown_is_checked_for_links_but_is_not_a_plan(self) -> None:
+        notes = self.write(f"{self.ACTIVE}/supplemental/notes.md", "# Active supporting notes\n")
+        other = "docs/exec-plans/completed/supplemental/notes.md"
+        self.write(other, metadata("operations", "active") + "# Completed supporting notes\n")
         result, output = self.audit()
         self.assertEqual(result, 0, output)
+
+        notes.write_text("# Active supporting notes\n\n[Missing](missing.md)\n", encoding="utf-8")
+        result, output = self.audit(strict=False)
+        self.assertEqual(result, 1, output)
+        self.assertIn("1 error(s), 0 warning(s)", output)
+        self.assertIn(f"broken link in {self.ACTIVE}/supplemental/notes.md: missing.md", output)
+
+    def test_nested_declared_plans_warn_to_move_directly_under_the_plan_area(self) -> None:
+        self.copy_plan("supplemental/nested")
+        completed = "docs/exec-plans/completed"
+        self.write(f"{completed}/supplemental/nested.md", "---\ndoc_type: 'plan' # archived\n---\n# Notes\n")
+        self.assert_strict_warnings(*(
+            f"{area}/supplemental/nested.md declares doc_type: plan; move it directly under {area}/"
+            for area in (self.ACTIVE, completed)
+        ))
+        self.assertEqual(self.audit(strict=False)[0], 0)
+
+    def test_metadata_and_plan_discovery_agree_on_direct_plan_files(self) -> None:
+        areas = (self.ACTIVE, "docs/exec-plans/completed")
+        for area in areas:
+            for helper in ("README.md", "AGENTS.md", "supplemental/plan.md"):
+                self.write(f"{area}/{helper}", "# Helper\n")
+            (self.root / area / "directory.md").mkdir()
+        self.write(f"{areas[1]}/example.md", "# Completed plan\n")
+
+        layout = doc_harness.Layout.load(self.root)
+        metadata_paths = doc_harness.metadata_paths(self.root, layout)
+        for area in areas:
+            with self.subTest(area=area):
+                top_level = self.root / area / "example.md"
+                self.assertEqual(doc_harness.plan_files(self.root, area, layout), [top_level])
+                self.assertEqual(
+                    [path for path in metadata_paths if path.is_relative_to(self.root / area)],
+                    [top_level],
+                )
 
     def test_index_link_with_fragment_does_not_establish_route(self) -> None:
         original = (self.root / self.STATE).read_text(encoding="utf-8")
